@@ -73,10 +73,24 @@ Module map:
   per-subcommand `--help`, and transparent `--cc` / `GOOSE_CC` interception.
 - [`tools/licensing.py`](tools/licensing.py), [`.clangd`](.clangd),
   [`.clang-format`](.clang-format), [`.editorconfig`](.editorconfig),
-  [`.gitattributes`](.gitattributes), [`.github/workflows/ci.yml`](.github/workflows/ci.yml),
-  [`.github/workflows/release.yml`](.github/workflows/release.yml): SPDX
-  Apache-2.0 and `LICENSE`/`NOTICE` verification, C11 shim editor/formatting
-  config, and GitHub Actions CI/release workflows.
+  [`.gitattributes`](.gitattributes): SPDX Apache-2.0 and `LICENSE`/`NOTICE`
+  verification plus C11 shim editor and formatting config.
+- [`version.txt`](version.txt),
+  [`release-please-config.json`](release-please-config.json),
+  [`.release-please-manifest.json`](.release-please-manifest.json),
+  [`.github/workflows/release-please.yml`](.github/workflows/release-please.yml),
+  [`.github/workflows/release-artifacts.yml`](.github/workflows/release-artifacts.yml),
+  [`.github/workflows/ci.yml`](.github/workflows/ci.yml),
+  [`.github/workflows/pr-template.yml`](.github/workflows/pr-template.yml),
+  [`.github/actions/setup-goose/action.yml`](.github/actions/setup-goose/action.yml):
+  `release-please` automated releases (do not maintain a manual changelog
+  file), cross-platform release packaging, and GitHub CI/PR governance.
+- [`.githooks/pre-commit`](.githooks/pre-commit),
+  [`.litconfig`](.litconfig), [`.lit/baseline`](.lit/baseline),
+  [`.lit/sloc-baseline`](.lit/sloc-baseline),
+  [`.goosemarklint`](.goosemarklint): linear-history pre-commit hook
+  (`just install-hooks`), `goose-lit` G-CRAP and SLOC/smell ratchets, and
+  Markdown lint configuration.
 
 ## Goose language rules and memory discipline
 
@@ -118,11 +132,16 @@ on the remote laptop via `laptop-run -- ...` (falling back locally only if
 ```powershell
 just fmt-check
 just license-check
+just lint
 just clang-fmt-check
+just md-lint README.md CONTRIBUTING.md SECURITY.md
+just md-fmt-check README.md CONTRIBUTING.md SECURITY.md
 laptop-run -- just shim-check
 laptop-run -- just check
 laptop-run -- just build
 laptop-run -- just test
+laptop-run --no-sync -- just ratchet
+laptop-run --no-sync -- just sloc-ratchet
 ```
 
 Or run the full local gate with `just ci`.

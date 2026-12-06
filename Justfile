@@ -101,3 +101,48 @@ shim-check:
 
 # Run full local CI gate (formatting, licensing, C shims, typecheck, build, tests)
 ci: fmt-check license-check shim-check check build test
+
+# Lint and format-check Python tooling with Ruff
+lint:
+    ruff check tools/
+    ruff format --check tools/
+
+# Lint Markdown documentation with goosemarklint
+md-lint *paths=".":
+    goosemarklint check {{ paths }}
+
+# Format Markdown documentation with goosemarklint
+md-fmt *paths=".":
+    goosemarklint fmt {{ paths }}
+
+# Verify Markdown formatting without modifying files
+md-fmt-check *paths=".":
+    goosemarklint fmt --check {{ paths }}
+
+# Configure git to use repository pre-commit hooks
+install-hooks:
+    git config core.hooksPath .githooks
+
+# Run static cycles-vs-SLOC scan with Goose compiler smells breakdown
+sloc target=".":
+    goose-lit sloc "{{ target }}" --smells
+
+# Enforce SLOC, anti-packing, and compiler-smell ratchet against .lit/sloc-baseline
+sloc-ratchet:
+    goose-lit sloc . --baseline .lit/sloc-baseline --check-packing --check-smells --sloc-delta 0
+
+# Save static SLOC baseline (preserves existing RDTSC scope cycles)
+sloc-save:
+    goose-lit sloc . --bce --bce-entry bin.goose --check-packing --save-baseline .lit/sloc-baseline
+
+# Enforce G-CRAP regression ratchet against .lit/baseline
+ratchet:
+    goose-lit crap . --baseline .lit/baseline --delta 5.0
+
+# Run static G-CRAP complexity radar
+crap target="." threshold="25.0":
+    goose-lit crap "{{ target }}" --threshold {{ threshold }}
+
+# Enforce unified G-CRAP gate on a file
+gate target max_gcrap="25":
+    goose-lit gate "{{ target }}" {{ max_gcrap }}

@@ -1,0 +1,120 @@
+name: Release Artifacts
+
+on:
+  release:
+    types: [published]
+  workflow_call:
+    inputs:
+      tag_name:
+        description: Release tag name (e.g. v0.1.0)
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: Release tag name (e.g. v0.1.0)
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build Release Binary (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    env:
+      TAG_NAME: ${{ inputs.tag_name || github.event.release.tag_name }}
+      TARGET: ${{ matrix.target }}
+      BIN_EXT: ${{ matrix.ext }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: linux-x64
+            ext: ""
+          - os: macos-latest
+            target: macos-arm64
+            ext: ""
+          - os: windows-latest
+            target: windows-x64
+            ext: ".exe"
+
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG_NAME }}
+
+      - name: Set up Goose compiler
+        uses: ./.github/actions/setup-goose
+
+      - name: Verify and build release archive (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          goose check clutch.goose
+          goose check cli.goose
+          goose check bin.goose
+          CC_FLAG="--cc gcc"
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            CC_FLAG="--cc clang"
+          fi
+          mkdir -p bin dist
+          goose build -O2 ${CC_FLAG} -o bin/clutch bin.goose
+          ./bin/clutch version
+          ./bin/clutch doctor
+          cp bin/clutch LICENSE NOTICE dist/
+          chmod +x dist/clutch
+          tar -czvf "clutch-${TAG_NAME}-${TARGET}.tar.gz" -C dist clutch LICENSE NOTICE
+
+      - name: Verify and build release archive (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          goose check clutch.goose; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          goose check cli.goose; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          goose check bin.goose; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force -Path bin, dist | Out-Null
+          goose build --cc gcc -O2 -o bin/clutch.exe bin.goose
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\bin\clutch.exe version; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\bin\clutch.exe doctor; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item bin/clutch.exe, LICENSE, NOTICE -Destination dist/
+          Compress-Archive -Path dist/clutch.exe, dist/LICENSE, dist/NOTICE -DestinationPath "clutch-$env:TAG_NAME-$env:TARGET.zip" -Force
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: |
+            clutch-*.tar.gz
+            clutch-*.zip
+          if-no-files-found: error
+
+  publish:
+    name: Publish Release Artifacts
+    runs-on: ubuntu-latest
+    needs: [build]
+    env:
+      TAG_NAME: ${{ inputs.tag_name || github.event.release.tag_name }}
+    steps:
+      - name: Download all release archives
+        uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+
+      - name: Compute SHA-256 checksums
+        run: |
+          sha256sum clutch-*.tar.gz clutch-*.zip > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "$TAG_NAME" clutch-*.tar.gz clutch-*.zip SHA256SUMS.txt --repo "${{ github.repository }}" --clobber

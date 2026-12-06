@@ -18,14 +18,52 @@ env:
   PYTHONUNBUFFERED: "1"
 
 jobs:
-  verify:
-    name: CI (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+  changes:
+    name: Detect changes
+    runs-on: ubuntu-latest
+    outputs:
+      c_shims: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.c_shims == 'true' }}
+      goose: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.goose == 'true' }}
+      lit: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.lit == 'true' }}
+    steps:
+      - name: Checkout repository
+        if: github.event_name != 'workflow_dispatch'
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Filter file paths
+        if: github.event_name != 'workflow_dispatch'
+        uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            c_shims:
+              - 'shim/**'
+              - '.clang-format'
+              - '.github/workflows/ci.yml'
+              - 'Justfile'
+            goose:
+              - '**/*.goose'
+              - 'shim/**'
+              - '*.build'
+              - '.github/workflows/ci.yml'
+              - '.github/actions/setup-goose/**'
+              - 'Justfile'
+            lit:
+              - '**/*.goose'
+              - 'shim/**'
+              - '*.build'
+              - '.litconfig'
+              - '.lit/baseline'
+              - '.lit/sloc-baseline'
+              - '.github/workflows/ci.yml'
+              - '.github/actions/setup-goose/**'
+
+  lint-and-licensing:
+    name: Lint, licensing, and ratchets
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -33,113 +71,106 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: "3.12"
 
       - name: Set up just
         uses: extractions/setup-just@v4
 
-      - name: Install build tools and clang-format (Linux)
-        if: runner.os == 'Linux'
-        shell: bash
+      - name: Install ruff
         run: |
-          if ! command -v gcc >/dev/null 2>&1 || ! command -v clang >/dev/null 2>&1 || ! command -v clang-format >/dev/null 2>&1; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends build-essential gcc clang clang-format curl ca-certificates
-          fi
+          pip install ruff
 
-      - name: Configure MSYS2 GCC on PATH (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          if (Test-Path "C:\msys64\ucrt64\bin\gcc.exe") {
-            Add-Content -Path $env:GITHUB_PATH -Value "C:\msys64\ucrt64\bin"
-          } elseif (Test-Path "C:\msys64\mingw64\bin\gcc.exe") {
-            Add-Content -Path $env:GITHUB_PATH -Value "C:\msys64\mingw64\bin"
-          }
-          Add-Content -Path $env:GITHUB_ENV -Value "GOOSE_CC=gcc"
-
-      - name: Verify license files and SPDX headers
+      - name: Check license files and SPDX headers
         run: just license-check
 
-      - name: Verify C11 shim formatting (when clang-format is installed)
-        run: just clang-fmt-check
-
-      - name: Verify C11 shims (-Wall -Wextra -Werror)
-        run: just shim-check
-
-      - name: Cache Goose v2026.5 binary
-        id: goose_cache
-        uses: actions/cache@v4
-        with:
-          path: ${{ runner.temp }}/goose-bin
-          key: goose-v2026.5-release-v1-${{ runner.os }}-${{ runner.arch }}
-
-      - name: Download and verify Goose v2026.5 (Unix)
-        if: steps.goose_cache.outputs.cache-hit != 'true' && runner.os != 'Windows'
-        shell: bash
+      - name: Run ruff lint and format checks
         run: |
-          set -euo pipefail
-          VERSION="v2026.5"
-          if [ "${{ runner.os }}" = "Linux" ]; then
-            ASSET="goose-${VERSION}-linux-x64.tar.gz"
-            EXPECTED_SHA="2a35f7bc94b9c1d43c3afd1c411b72dfa40449a9ae5e1d24d9c89eb21a99f9f6"
-          elif [ "${{ runner.os }}" = "macOS" ] && [ "${{ runner.arch }}" = "ARM64" ]; then
-            ASSET="goose-${VERSION}-macos-arm64.tar.gz"
-            EXPECTED_SHA="8da035c6608bec090429b20361308350aa1ca6bb1784928a0c426d78d1e3b3b9"
-          else
-            ASSET="goose-${VERSION}-macos-x64.tar.gz"
-            EXPECTED_SHA="ce5710dd07c8d5a707cdf5ebdfee14d72b36242908d173d7a20366ace49f2547"
-          fi
-          rm -rf "${RUNNER_TEMP}/goose-bin"
-          mkdir -p "${RUNNER_TEMP}/goose-bin"
-          curl -fsSL --retry 5 --retry-delay 2 --retry-connrefused \
-            -o "${RUNNER_TEMP}/${ASSET}" \
-            "https://github.com/aardappel/goose/releases/download/${VERSION}/${ASSET}"
-          if command -v sha256sum >/dev/null 2>&1; then
-            echo "${EXPECTED_SHA}  ${RUNNER_TEMP}/${ASSET}" | sha256sum -c -
-          else
-            echo "${EXPECTED_SHA}  ${RUNNER_TEMP}/${ASSET}" | shasum -a 256 -c -
-          fi
-          tar -xzf "${RUNNER_TEMP}/${ASSET}" --strip-components=1 -C "${RUNNER_TEMP}/goose-bin"
-          rm -f "${RUNNER_TEMP}/${ASSET}"
+          ruff check tools/
+          ruff format --check tools/
 
-      - name: Download and verify Goose v2026.5 (Windows)
-        if: steps.goose_cache.outputs.cache-hit != 'true' && runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $version = "v2026.5"
-          $asset = "goose-$version-windows-x64.zip"
-          $expectedSha = "2dbf66970368896cd02c2f04c1cd0a722d4a0bd11cc30b178aff2e825c2842aa"
-          $zipPath = Join-Path $env:RUNNER_TEMP $asset
-          $extractDir = Join-Path $env:RUNNER_TEMP "goose-extract"
-          $binDir = Join-Path $env:RUNNER_TEMP "goose-bin"
-          Remove-Item -Recurse -Force $extractDir, $binDir -ErrorAction SilentlyContinue
-          curl.exe -fsSL --retry 5 --retry-delay 2 --retry-connrefused `
-            -o $zipPath `
-            "https://github.com/aardappel/goose/releases/download/$version/$asset"
-          $actualSha = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLower()
-          if ($actualSha -ne $expectedSha) {
-            throw "SHA256 mismatch for ${asset}: expected $expectedSha, got $actualSha"
-          }
-          Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
-          $inner = Join-Path $extractDir "goose-$version-windows-x64"
-          if (Test-Path (Join-Path $inner "goose.exe")) {
-            Move-Item -Path $inner -Destination $binDir
-          } else {
-            Move-Item -Path $extractDir -Destination $binDir
-          }
-          Remove-Item -Recurse -Force $zipPath, $extractDir -ErrorAction SilentlyContinue
-
-      - name: Add Goose binary to PATH
-        shell: bash
-        run: |
-          echo "${RUNNER_TEMP}/goose-bin" >> "$GITHUB_PATH"
-          chmod +x "${RUNNER_TEMP}/goose-bin/goose" 2>/dev/null || true
-          "${RUNNER_TEMP}/goose-bin/goose" --version
+      - name: Set up Goose compiler
+        uses: ./.github/actions/setup-goose
 
       - name: Verify Goose source formatting
-        run: just fmt-check
+        run: goose format --check .
+
+      - name: Install goose-lit and enforce G-CRAP and SLOC ratchets
+        run: |
+          curl -fsSL --retry 5 --retry-delay 2 --retry-connrefused https://github.com/Lemon4ksan/goose-lit/releases/download/v0.1.0/goose-lit-v0.1.0-linux-x64.tar.gz | sudo tar -xz -C /usr/local/bin
+          sudo chmod +x /usr/local/bin/goose-lit
+          if [ -f ".lit/baseline" ]; then
+            goose-lit crap . --baseline .lit/baseline --delta 5.0
+          fi
+          if goose-lit sloc --help >/dev/null 2>&1 && [ -f ".lit/sloc-baseline" ]; then
+            goose-lit sloc . --baseline .lit/sloc-baseline --check-packing --check-smells --sloc-delta 0
+          fi
+
+  c-shims:
+    name: Compile C11 shims
+    needs: changes
+    if: needs.changes.outputs.c_shims == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install clang and build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential clang clang-format
+
+      - name: Verify C11 formatting with clang-format
+        run: clang-format --dry-run --Werror shim/*.c shim/*.h
+
+      - name: Syntax-check C11 shims with gcc
+        run: gcc -std=c11 -Wall -Wextra -Werror -fsyntax-only shim/proc.c shim/fs.c
+
+      - name: Syntax-check C11 shims with clang
+        run: clang -std=c11 -Wall -Wextra -Werror -fsyntax-only shim/proc.c shim/fs.c
+
+  cross-platform:
+    name: Cross-platform (${{ matrix.target }})
+    needs: changes
+    if: needs.changes.outputs.goose == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: linux-x64
+            ext: ""
+          - os: macos-latest
+            target: macos-arm64
+            ext: ""
+          - os: windows-latest
+            target: windows-x64
+            ext: ".exe"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up just
+        uses: extractions/setup-just@v4
+
+      - name: Set up Goose compiler
+        uses: ./.github/actions/setup-goose
+
+      - name: Check and compile C11 shims
+        shell: bash
+        run: |
+          just shim-check
+          CC_BIN="gcc"
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            CC_BIN="clang"
+          fi
+          mkdir -p .lit/cache/shim_check
+          for f in shim/*.c; do
+            "$CC_BIN" -std=c11 -Wall -Wextra -Werror -c "$f" -o ".lit/cache/shim_check/$(basename "$f" .c).o"
+          done
+          rm -rf .lit/cache/shim_check
 
       - name: Typecheck Goose modules and tests
         run: just check
@@ -147,16 +178,67 @@ jobs:
       - name: Build clutch binary
         run: just build
 
-      - name: Smoke-test clutch doctor
-        shell: bash
-        run: |
-          if [ "${{ runner.os }}" = "Windows" ]; then
-            ./bin/clutch.exe version
-            ./bin/clutch.exe doctor
-          else
-            ./bin/clutch version
-            ./bin/clutch doctor
-          fi
-
       - name: Run unit and integration test suites
         run: just test
+
+      - name: Smoke-test clutch CLI
+        shell: bash
+        run: |
+          ./bin/clutch${{ matrix.ext }} version
+          ./bin/clutch${{ matrix.ext }} doctor
+
+      - name: External consumer library smoke test (check and AOT)
+        shell: bash
+        run: |
+          REPO_DIR="$(pwd)"
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            REPO_DIR="$(pwd -W)"
+          fi
+          CC_FLAG="--cc gcc"
+          EXT=""
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            CC_FLAG="--cc clang"
+          elif [ "${{ runner.os }}" = "Windows" ]; then
+            EXT=".exe"
+          fi
+          TMP_DIR="${RUNNER_TEMP:-/tmp}/clutch_consumer_smoke"
+          rm -rf "$TMP_DIR"
+          mkdir -p "$TMP_DIR"
+
+          cat > "$TMP_DIR/use_clutch.goose" <<EOF
+          import std;
+          import clutch from "${REPO_DIR}";
+
+          fn main() {
+              let src = """
+                  /* Generated by the Goose compiler from demo.goose. */
+                  /* ---- types ---- */
+                  /* ---- data ---- */
+                  /* ---- includes ---- */
+                  /* ---- extern prototypes ---- */
+                  /* ---- prototypes ---- */
+                  static void demo_g(void);
+                  /* ---- code ---- */
+                  static void demo_g(void) {
+                  }
+                  """;
+              var parsed = clutch::ParsedC { .. };
+              assert(clutch::parse_goose_c(src, parsed));
+              assert(parsed.protos.len == 1);
+              assert(parsed.fns.len == 1);
+              print("CLUTCH_LIB_OK");
+          }
+          EOF
+
+          goose check "$TMP_DIR/use_clutch.goose"
+          goose build ${CC_FLAG} -O2 -o "$TMP_DIR/use_clutch${EXT}" "$TMP_DIR/use_clutch.goose"
+          "$TMP_DIR/use_clutch${EXT}"
+          rm -rf "$TMP_DIR"
+
+      - name: Upload clutch binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: clutch-${{ matrix.target }}
+          path: bin/clutch${{ matrix.ext }}
+          retention-days: 14
+          if-no-files-found: error

@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Question / Discussion
+    url: https://github.com/Lemon4ksan/clutch/discussions
+    about: Ask questions and discuss build profiles, caching, or architecture in GitHub Discussions instead of opening an issue.

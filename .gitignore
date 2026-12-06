@@ -20,7 +20,7 @@ __pycache__/
 .ruff_cache/
 
 # Tool & agent scratch
-/.lit/
+.lit/cache/
 /.superpowers/
 /.worktrees/
 .clutch-*

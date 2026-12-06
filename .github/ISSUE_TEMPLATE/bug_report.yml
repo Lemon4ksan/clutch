@@ -1,0 +1,47 @@
+name: "Bug Report"
+description: "File a bug report, split/cache issue, or regression in clutch"
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting an issue in clutch.
+        Please provide sufficient detail for deterministic reproduction.
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: A concise description of what the bug is.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to Reproduce
+      description: Minimal `.goose` snippet, `clutch.toml`, or command line that reproduces the issue.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected Behavior
+      description: What did you expect to happen?
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual Behavior / Logs
+      description: Paste `clutch` stdout/stderr, compiler errors, or `clutch doctor` output here.
+      render: shell
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: "OS, Goose compiler version (`goose --version`), clutch version (`clutch version`), C toolchain (`mingw-clang`, `clang`, `gcc`, `clang-cl`, `msvc`)."
+    validations:
+      required: true
