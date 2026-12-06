@@ -226,6 +226,16 @@ fn infer_abi_from_shim_exe(self_exe_path: const u8[:], out: u8[..48]&) -> bool {
     return false;
 }
 
+fn files_bytes_equal(a: const u8[:], b: const u8[:]) -> bool {
+    let sa = clutch_sys::file_size(a);
+    let sb = clutch_sys::file_size(b);
+    if sa < 0 || sa != sb { return false; }
+    var ba: u8[>..] = [];
+    var bb: u8[>..] = [];
+    guard read_file(a, ba) && read_file(b, bb) else { return false; }
+    return ba[..] == bb[..];
+}
+
 fn exec_passthrough(
     tc:        const ResolvedToolchain&,
     cfg:       const clutch::ClutchConfig&,
@@ -253,6 +263,13 @@ fn exec_passthrough(
             if f.len > 0 { push_nul_arg(argv_nul, f); }
         }
     }
+
+    // For `-c` / `/c` single-object passthrough (e.g. `goose` compiling shared package `.o` files),
+    // compile into a PID-unique sibling temp object and skip replacing when byte-identical,
+    // preventing parallel `goose build` processes from overwriting `.o` files while another linker reads them.
+    var orig_obj_dst: u8[>..] = [];
+    var tmp_obj_dst:  u8[>..] = [];
+
     var oi: i64 = 0;
     while oi < orig_args.len {
         let a = orig_args[oi];
@@ -265,10 +282,77 @@ fn exec_passthrough(
             oi++;
             continue;
         }
+        if is_comp && !is_ver && orig_obj_dst.len == 0 {
+            if tc.style == STYLE_CC && a == "-o" && oi + 1 < orig_args.len {
+                let dst = orig_args[oi + 1];
+                if dst.len > 0 && dst != "-" {
+                    orig_obj_dst.append(dst);
+                    tmp_obj_dst.append(dst);
+                    tmp_obj_dst.append(".clutch_tmp.");
+                    clutch::append_i64(tmp_obj_dst, clutch_sys::pid());
+                    tmp_obj_dst.append(".o");
+                    push_nul_arg(argv_nul, "-o");
+                    push_nul_arg(argv_nul, tmp_obj_dst[..]);
+                    oi += 2;
+                    continue;
+                }
+            } else if tc.style == STYLE_CC && clutch::starts_with(a, "-o") && a.len > 2 {
+                let dst = a[2..];
+                orig_obj_dst.append(dst);
+                tmp_obj_dst.append(dst);
+                tmp_obj_dst.append(".clutch_tmp.");
+                clutch::append_i64(tmp_obj_dst, clutch_sys::pid());
+                tmp_obj_dst.append(".o");
+                push_nul_arg(argv_nul, "-o");
+                push_nul_arg(argv_nul, tmp_obj_dst[..]);
+                oi++;
+                continue;
+            } else if tc.style == STYLE_MSVC &&
+                (ascii_starts_with_ci(a, "/fo:") || ascii_starts_with_ci(a, "-fo:") ||
+                    (ascii_starts_with_ci(a, "/fo") && a.len > 3)) {
+                    let off: i64 = if a.len > 3 && a[3] == ':' { 4 } else { 3 };
+                    let dst = a[off..];
+                    if dst.len > 0 && ascii_ends_with_ci(dst, ".obj") {
+                        orig_obj_dst.append(dst);
+                        tmp_obj_dst.append(dst);
+                        tmp_obj_dst.append(".clutch_tmp.");
+                        clutch::append_i64(tmp_obj_dst, clutch_sys::pid());
+                        tmp_obj_dst.append(".obj");
+                        var fo: u8[>..] = [];
+                        fo.append("/Fo:");
+                        fo.append(tmp_obj_dst[..]);
+                        push_nul_arg(argv_nul, fo[..]);
+                        oi++;
+                        continue;
+                    }
+                }
+        }
         push_nul_arg(argv_nul, a);
         oi++;
     }
-    return clutch_sys::exec_argv_passthrough(argv_nul[..]);
+    let rc = clutch_sys::exec_argv_passthrough(argv_nul[..]);
+    if orig_obj_dst.len == 0 {
+        return rc;
+    }
+    if rc != 0 {
+        let _ = delete_file(tmp_obj_dst[..]);
+        return rc;
+    }
+    if file_exists(orig_obj_dst[..]) && files_bytes_equal(orig_obj_dst[..], tmp_obj_dst[..]) {
+        let _ = delete_file(tmp_obj_dst[..]);
+        return 0;
+    }
+    if !clutch_sys::atomic_rename(tmp_obj_dst[..], orig_obj_dst[..]) {
+        // If another parallel process holds `orig_obj_dst` open and wrote the same bytes, keep it.
+        if file_exists(orig_obj_dst[..]) && files_bytes_equal(orig_obj_dst[..], tmp_obj_dst[..]) {
+            let _ = delete_file(tmp_obj_dst[..]);
+            return 0;
+        }
+        let ok_cp = clutch_sys::copy_file(tmp_obj_dst[..], orig_obj_dst[..]);
+        let _ = delete_file(tmp_obj_dst[..]);
+        if !ok_cp { return 1; }
+    }
+    return 0;
 }
 
 // Handles `--cc` interception mode (invoked by `goose build` or `GOOSE_CC=clutch`).

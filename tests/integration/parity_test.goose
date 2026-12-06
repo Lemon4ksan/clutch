@@ -132,6 +132,10 @@ fn test_cross_test_goose_cc_passthrough() {
     var bin_p: u8[>..] = [];
     clutch_bin_path(bin_p);
     let _ = clutch_sys::mkdir_p("build/it_cross");
+    let cross_cache = "build/it_cross/cache";
+    if is_dir(cross_cache) {
+        let _ = clutch_sys::remove_tree(cross_cache);
+    }
     let ext = if clutch_sys::host_os() == 1 { ".exe" } else { "" };
 
     var exe1: u8[>..] = [];
@@ -143,8 +147,9 @@ fn test_cross_test_goose_cc_passthrough() {
 
     let _ = clutch_sys::setenv("CLUTCH_REAL_CC", default_test_cc());
     let _ = clutch_sys::setenv("CLUTCH_OPT", "O0");
+    let _ = clutch_sys::setenv("CLUTCH_CACHE_DIR", cross_cache);
 
-    // Compile cross_test_1 via `goose build --cc <clutch>`
+    // Compile cross_test_1 via `goose build --cc <clutch>` into a fresh cache
     var a1: u8[>..] = [];
     push_arg(a1, "goose");
     push_arg(a1, "build");
@@ -157,7 +162,7 @@ fn test_cross_test_goose_cc_passthrough() {
     var out: u8[>..] = [];
     run_cmd_expect_ok(a1[..], out);
 
-    // Compile cross_test_2 via `goose build --cc <clutch>` -> dep_a shard must hit cache!
+    // Compile cross_test_2 via `goose build --cc <clutch>` -> dep_a shard must hit the fresh cache!
     var a2: u8[>..] = [];
     push_arg(a2, "goose");
     push_arg(a2, "build");
@@ -171,6 +176,7 @@ fn test_cross_test_goose_cc_passthrough() {
 
     let _ = clutch_sys::setenv("CLUTCH_REAL_CC", "");
     let _ = clutch_sys::setenv("CLUTCH_OPT", "");
+    let _ = clutch_sys::setenv("CLUTCH_CACHE_DIR", "");
 
     var r1: u8[>..] = [];
     push_arg(r1, exe1[..]);

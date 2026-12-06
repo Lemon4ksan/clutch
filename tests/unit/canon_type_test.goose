@@ -114,25 +114,24 @@ fn test_type_closure_transitive_and_pruning() {
     var indices: i64[>..] = [];
     clutch::compute_type_closure_blob(tg, ca[..], "C_g\nNode_g\n", indices);
 
-    var saw_a = false;
-    var saw_b = false;
-    var saw_c = false;
-    var saw_node_fwd = false;
-    var saw_node_def = false;
+    var pos_a:        i64 = -1;
+    var pos_b:        i64 = -1;
+    var pos_c:        i64 = -1;
+    var pos_node_fwd: i64 = -1;
+    var pos_node_def: i64 = -1;
     var saw_test_only = false;
-    var prev_idx: i64 = -1;
-    for ti in indices {
-        assert(ti > prev_idx);
-        prev_idx = ti;
+    for pos in indices.len {
+        let ti = indices[pos];
         let txt = clutch::span_slice(ca[..], pa.tdecls[ti].span);
-        if clutch::index_of(txt, "A_g") >= 0 && clutch::index_of(txt, "int32_t x") >= 0 { saw_a = true; }
-        if clutch::index_of(txt, "B_g") >= 0 && clutch::index_of(txt, "A_g a") >= 0 { saw_b = true; }
-        if clutch::index_of(txt, "C_g") >= 0 && clutch::index_of(txt, "B_g *p") >= 0 { saw_c = true; }
-        if clutch::index_of(txt, "typedef struct Node_g Node_g;") >= 0 { saw_node_fwd = true; }
-        if clutch::index_of(txt, "struct Node_g { Node_g *next;") >= 0 { saw_node_def = true; }
+        if clutch::index_of(txt, "A_g") >= 0 && clutch::index_of(txt, "int32_t x") >= 0 { pos_a = pos; }
+        if clutch::index_of(txt, "B_g") >= 0 && clutch::index_of(txt, "A_g a") >= 0 { pos_b = pos; }
+        if clutch::index_of(txt, "C_g") >= 0 && clutch::index_of(txt, "B_g *p") >= 0 { pos_c = pos; }
+        if clutch::index_of(txt, "typedef struct Node_g Node_g;") >= 0 { pos_node_fwd = pos; }
+        if clutch::index_of(txt, "struct Node_g { Node_g *next;") >= 0 { pos_node_def = pos; }
         if clutch::index_of(txt, "TestOnly_g") >= 0 { saw_test_only = true; }
     }
-    assert(saw_a && saw_b && saw_c && saw_node_fwd && saw_node_def);
+    assert(pos_a >= 0 && pos_b > pos_a && pos_c > pos_b);
+    assert(pos_node_fwd >= 0 && pos_node_def > pos_node_fwd);
     assert(!saw_test_only);
 }
 

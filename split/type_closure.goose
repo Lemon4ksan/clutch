@@ -22,6 +22,7 @@ struct TypeEdgeRange {
 
 root struct TypeGraph {
     tdecl_count:  i64                = 0,
+    tdecl_spans:  Span[>..]          = [],
     defs:         TypeDefNode[>..]   = [],
     name_buckets: i64[>..]           = [],
     name_mask:    u64                = 0,
@@ -30,6 +31,7 @@ root struct TypeGraph {
 
 fn reset_type_graph(out: TypeGraph&) {
     out.tdecl_count = 0;
+    out.tdecl_spans.clear();
     out.defs.clear();
     out.name_buckets.clear();
     out.name_mask = 0;
@@ -40,13 +42,17 @@ fn reset_type_graph(out: TypeGraph&) {
 fn is_c_type_keyword(id: const u8[:]) -> bool {
     return id == "typedef" || id == "struct" || id == "union" || id == "enum" ||
         id == "const" || id == "volatile" || id == "unsigned" || id == "signed" ||
+        id == "restrict" || id == "__restrict" || id == "inline" || id == "static" || id == "extern" ||
         id == "void" || id == "char" || id == "short" || id == "int" || id == "long" ||
-        id == "float" || id == "double" || id == "uint8_t" || id == "uint16_t" ||
-        id == "uint32_t" || id == "uint64_t" || id == "int8_t" || id == "int16_t" ||
-        id == "int32_t" || id == "int64_t" || id == "size_t" || id == "uintptr_t" ||
+        id == "float" || id == "double" || id == "bool" || id == "_Bool" ||
+        id == "uint8_t" || id == "uint16_t" || id == "uint32_t" || id == "uint64_t" ||
+        id == "int8_t" || id == "int16_t" || id == "int32_t" || id == "int64_t" ||
+        id == "size_t" || id == "uintptr_t" || id == "intptr_t" || id == "ptrdiff_t" ||
         id == "gs_i16" || id == "gs_i32" || id == "gs_i64" || id == "gs_u16" ||
         id == "gs_u32" || id == "gs_u64" || id == "gs_f32" || id == "gs_f64" ||
-        id == "gs_stack";
+        id == "gs_stack" ||
+        id == "GS_ALIGN1" || id == "GS_PACKED" || id == "GS_INLINE" ||
+        id == "GS_NOINLINE" || id == "GS_TLS" || id == "GS_NORETURN";
 }
 
 fn tg_pow2(need: i64) -> i64 {
@@ -220,6 +226,7 @@ fn build_type_graph(src: const u8[:], parsed: const ParsedC&, out: TypeGraph&) {
 
     // Pass 1: index all defined type names -> tdecl indices.
     for i in n {
+        out.tdecl_spans.push(parsed.tdecls[i].span);
         register_tdecl_names(out, src, parsed.tdecls[i], i);
     }
 
@@ -268,9 +275,167 @@ fn seed_type_name(
     }
 }
 
+fn tdecl_span_lt(
+    tg:  const TypeGraph&,
+    src: const u8[:],
+    ia:  i64,
+    ib:  i64,
+) -> bool {
+    let sa = span_slice(src, tg.tdecl_spans[ia]);
+    let sb = span_slice(src, tg.tdecl_spans[ib]);
+    if slice_gt(sb, sa) { return true; }
+    if slice_gt(sa, sb) { return false; }
+    return ia < ib;
+}
+
+fn heap_push_tdecl(
+    heap:    i64[>..]&,
+    orig_id: const i64[:],
+    tg:      const TypeGraph&,
+    src:     const u8[:],
+    node:    i64,
+) {
+    heap.push(node);
+    var cur = heap.len - 1;
+    while cur > 0 {
+        let par = (cur - 1) / 2;
+        if tdecl_span_lt(tg, src, orig_id[heap[cur]], orig_id[heap[par]]) {
+            let tmp = heap[cur];
+            heap[cur] = heap[par];
+            heap[par] = tmp;
+            cur = par;
+        } else {
+            break;
+        }
+    }
+}
+
+fn heap_pop_tdecl(
+    heap:    i64[>..]&,
+    orig_id: const i64[:],
+    tg:      const TypeGraph&,
+    src:     const u8[:],
+) -> i64 {
+    let top = heap[0];
+    let last = heap[heap.len - 1];
+    heap.pop();
+    if heap.len > 0 {
+        heap[0] = last;
+        var cur: i64 = 0;
+        while true {
+            let l = cur * 2 + 1;
+            if l >= heap.len { break; }
+            let r = l + 1;
+            var best = l;
+            if r < heap.len && tdecl_span_lt(tg, src, orig_id[heap[r]], orig_id[heap[l]]) {
+                best = r;
+            }
+            if tdecl_span_lt(tg, src, orig_id[heap[best]], orig_id[heap[cur]]) {
+                let tmp = heap[cur];
+                heap[cur] = heap[best];
+                heap[best] = tmp;
+                cur = best;
+            } else {
+                break;
+            }
+        }
+    }
+    return top;
+}
+
+// Emits visited tdecls in deterministic lexicographical topological order so
+// independent types hash identically regardless of Goose's per-target discovery order.
+fn topo_sort_visited_tdecls_lex(
+    tg:          const TypeGraph&,
+    src:         const u8[:],
+    visited:     const u8[:],
+    out_indices: i64[>..]&,
+) {
+    let n = tg.tdecl_count;
+    var local_id: i64[>..] = [];
+    var orig_id:  i64[>..] = [];
+    for i in n {
+        if visited[i] != 0 {
+            local_id.push(orig_id.len);
+            orig_id.push(i);
+        } else {
+            local_id.push(-1);
+        }
+    }
+    let m = orig_id.len;
+    if m == 0 { return; }
+
+    var in_deg:  i64[>..] = [];
+    var rev_deg: i64[>..] = [];
+    for _ in m {
+        in_deg.push(0);
+        rev_deg.push(0);
+    }
+
+    // Strict DAG edges: u -> v whenever u < v and v references a name defined by u.
+    var total_edges: i64 = 0;
+    for kv in m {
+        let v = orig_id[kv];
+        let rng .= tg.edge_ranges[v];
+        for ei in rng.edge_start..rng.edge_start + rng.edge_len {
+            let u = tg.edges[ei];
+            if u >= 0 && u < v && local_id[u] >= 0 {
+                in_deg[kv]++;
+                rev_deg[local_id[u]]++;
+                total_edges++;
+            }
+        }
+    }
+
+    var rev_off: i64[>..] = [];
+    var rev_cur: i64[>..] = [];
+    var acc:     i64      = 0;
+    for k in m {
+        rev_off.push(acc);
+        rev_cur.push(acc);
+        acc += rev_deg[k];
+    }
+    rev_off.push(acc);
+
+    var rev_dst: i64[>..] = [];
+    for _ in total_edges { rev_dst.push(0); }
+    for kv in m {
+        let v = orig_id[kv];
+        let rng .= tg.edge_ranges[v];
+        for ei in rng.edge_start..rng.edge_start + rng.edge_len {
+            let u = tg.edges[ei];
+            if u >= 0 && u < v && local_id[u] >= 0 {
+                let ku = local_id[u];
+                let pos = rev_cur[ku];
+                rev_dst[pos] = kv;
+                rev_cur[ku] = pos + 1;
+            }
+        }
+    }
+
+    var heap: i64[>..] = [];
+    for k in m {
+        if in_deg[k] == 0 {
+            heap_push_tdecl(heap, orig_id[..], tg, src, k);
+        }
+    }
+
+    while heap.len > 0 {
+        let ku = heap_pop_tdecl(heap, orig_id[..], tg, src);
+        out_indices.push(orig_id[ku]);
+        for ei in rev_off[ku]..rev_off[ku + 1] {
+            let kv = rev_dst[ei];
+            in_deg[kv]--;
+            if in_deg[kv] == 0 {
+                heap_push_tdecl(heap, orig_id[..], tg, src, kv);
+            }
+        }
+    }
+}
+
 // Computes the minimal transitive closure of `tdecls` indices required by `seed_ids`
-// (always pinning `gs_rhdr`, `gs_rref`, `sl_u8` when present), returned sorted in
-// original `tdecls` declaration order.
+// (always pinning `gs_rhdr`, `gs_rref`, `sl_u8` when present), returned in
+// deterministic lexicographical topological order.
 fn compute_type_closure(
     tg:          const TypeGraph&,
     src:         const u8[:],
@@ -309,12 +474,7 @@ fn compute_type_closure(
         }
     }
 
-    // Emit in original `tdecls` topological order.
-    for i in n {
-        if visited[i] != 0 {
-            out_indices.push(i);
-        }
-    }
+    topo_sort_visited_tdecls_lex(tg, src, visited[..], out_indices);
 }
 
 // Overload taking an index-based seed list (`u8[>..]` newline-separated identifiers) for zero-alloc streaming emitters.
@@ -359,9 +519,5 @@ fn compute_type_closure_blob(
         }
     }
 
-    for i in n {
-        if visited[i] != 0 {
-            out_indices.push(i);
-        }
-    }
+    topo_sort_visited_tdecls_lex(tg, src, visited[..], out_indices);
 }

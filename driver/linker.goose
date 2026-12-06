@@ -266,7 +266,18 @@ fn link_objects(
 
     let t0 = clock_ns();
     var cap: u8[>..] = [];
-    let rc = clutch_sys::exec_argv_capture(argv_nul[..], cap);
+    var rc = clutch_sys::exec_argv_capture(argv_nul[..], cap);
+    // Retry once on transient parallel package-build link races (when another `goose build`
+    // is mid-swap on a shared `@link-*.rsp` package object).
+    if rc != 0 && parsed_args.rsp_inputs.len > 0 &&
+        (clutch::index_of(cap[..], "undefined symbol") >= 0 ||
+            clutch::index_of(cap[..], "unknown file type") >= 0 ||
+            clutch::index_of(cap[..], "cannot open") >= 0 ||
+            clutch::index_of(cap[..], "Permission denied") >= 0) {
+            sleep_ms(300);
+            cap.clear();
+            rc = clutch_sys::exec_argv_capture(argv_nul[..], cap);
+        }
     link_ms_out = (clock_ns() - t0) / 1000000;
     if rc != 0 {
         err_out.append("link failed (exit ");
