@@ -40,6 +40,16 @@ fn slice_eq(a: const u8[:], b: const u8[:]) -> bool {
     return a == b;
 }
 
+fn slice_gt(a: const u8[:], b: const u8[:]) -> bool {
+    let n = min(a.len, b.len);
+    for i in n {
+        if a[i] != b[i] {
+            return a[i] > b[i];
+        }
+    }
+    return a.len > b.len;
+}
+
 fn starts_with(s: const u8[:], p: const u8[:]) -> bool {
     guard s.len >= p.len else { return false; }
     return s[..p.len] == p;
