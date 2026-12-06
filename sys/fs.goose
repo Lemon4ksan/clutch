@@ -5,7 +5,6 @@
 namespace clutch_sys;
 
 import std;
-import core.bytes;
 
 extern fn native_fs_buf_read(handle: u64, offset: i64, dst: u8[:]) -> i64 = "clutch_fs_buf_read";
 extern fn native_fs_buf_free(handle: u64) = "clutch_fs_buf_free";
@@ -84,7 +83,7 @@ fn copy_file(src: const u8[:], dst: const u8[:]) -> bool {
 }
 
 fn remove_tree(path: const u8[:]) -> bool {
-    guard path.len > 0 && !clutch::slice_eq(path, "/") else { return false; }
+    guard path.len > 0 && path != "/" else { return false; }
     return native_remove_tree(path) != 0;
 }
 

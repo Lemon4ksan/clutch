@@ -179,7 +179,7 @@ fn test_config_defaults_and_empty() {
     assert(cfg.coalesce_kb == 64);
     assert(cfg.jobs == 0);
     assert(cfg.lto == "none");
-    assert(cfg.cc == "auto");
+    assert(clutch::cfg_cc(cfg) == "auto");
     assert(!cfg.keep_shards);
 
     assert(clutch::parse_config_toml("# empty config\n", cfg));
@@ -187,7 +187,7 @@ fn test_config_defaults_and_empty() {
     assert(cfg.coalesce_kb == 64);
     assert(cfg.jobs == 0);
     assert(cfg.lto == "none");
-    assert(cfg.cc == "auto");
+    assert(clutch::cfg_cc(cfg) == "auto");
 }
 
 fn test_config_parse_and_profile_match() {
@@ -245,7 +245,7 @@ fn test_config_parse_and_profile_match() {
     assert(cfg.launcher == "sccache");
     assert(cfg.keep_shards == true);
 
-    assert(cfg.cc == "mingw-clang");
+    assert(clutch::cfg_cc(cfg) == "mingw-clang");
     assert(cfg.cc_flags == "-fno-store-merging\n-mno-avx");
     assert(cfg.passthrough_flags == "-Wno-unused-parameter");
     assert(cfg.ld_flags == "-Wl,--stack,33554432");
@@ -253,19 +253,20 @@ fn test_config_parse_and_profile_match() {
     assert(cfg.dlls.len == 2);
     let d0 .= cfg.dlls[0];
     assert(d0.name == "kiln");
-    assert(d0.entry == "../kiln/ffi/kiln_dll.goose");
-    assert(d0.out_dir == "build/dll");
-    assert(d0.out_dll == "");
-    assert(d0.out_header == "build/dll/kiln.h");
-    assert(d0.watch_dirs == "../kiln\n../shared");
+    assert(clutch::dll_entry(cfg, d0) == "../kiln/ffi/kiln_dll.goose");
+    assert(clutch::dll_out_dir(cfg, d0) == "build/dll");
+    assert(clutch::dll_out_dll(cfg, d0) == "");
+    assert(clutch::dll_out_header(cfg, d0) == "build/dll/kiln.h");
+    assert(clutch::dll_watch_dirs(cfg, d0) == "../kiln\n../shared");
     assert(d0.goose_flags == "-O2\n-g");
 
     let d1 .= cfg.dlls[1];
     assert(d1.name == "icu");
-    assert(d1.out_dir == "build/dll");
-    assert(d1.out_dll == "build/dll/custom_icu.dll");
-    assert(d1.out_header == "");
-    assert(d1.watch_dirs == "../goose-icu");
+    assert(clutch::dll_entry(cfg, d1) == "../goose-icu/icu.goose");
+    assert(clutch::dll_out_dir(cfg, d1) == "build/dll");
+    assert(clutch::dll_out_dll(cfg, d1) == "build/dll/custom_icu.dll");
+    assert(clutch::dll_out_header(cfg, d1) == "");
+    assert(clutch::dll_watch_dirs(cfg, d1) == "../goose-icu");
     assert(d1.goose_flags == "");
 
     var rule = clutch::ProfileRule { .. };
@@ -316,10 +317,10 @@ fn test_config_multiline_and_literal_strings() {
 
     var cfg = clutch::ClutchConfig { .. };
     assert(clutch::parse_config_toml(toml, cfg));
-    assert(cfg.cc == "C:\\Program Files\\LLVM\\bin\\clang.exe");
+    assert(clutch::cfg_cc(cfg) == "C:\\Program Files\\LLVM\\bin\\clang.exe");
     assert(cfg.cc_flags == "-DFOO=\"bar\"\n-Wall");
     assert(cfg.dlls.len == 1);
-    assert(cfg.dlls[0].watch_dirs == "../wing\n../crypto");
+    assert(clutch::dll_watch_dirs(cfg, cfg.dlls[0]) == "../wing\n../crypto");
 }
 
 fn test_config_load_upward_and_env() {
@@ -339,7 +340,7 @@ fn test_config_load_upward_and_env() {
     assert(!clutch::load_config("build/does_not_exist_12345/sub", missing_cfg));
     assert(!clutch::load_config("Z:/does_not_exist_clutch_12345/a/b", missing_cfg));
     assert(missing_cfg.max_shard_mb == 4);
-    assert(missing_cfg.cc == "auto");
+    assert(clutch::cfg_cc(missing_cfg) == "auto");
 
     clutch::apply_env_overrides(cfg);
     assert(clutch::apply_env_kv("CLUTCH_PROFILE", "asan", cfg));
@@ -356,9 +357,9 @@ fn test_config_load_upward_and_env() {
     assert(clutch::apply_env_kv("CLUTCH_LTO", "thin", cfg));
     assert(cfg.lto == "thin");
     assert(clutch::apply_env_kv("CLUTCH_CACHE_DIR", "D:/tmp/clutch-cache", cfg));
-    assert(cfg.cache_dir == "D:/tmp/clutch-cache");
+    assert(clutch::cfg_cache_dir(cfg) == "D:/tmp/clutch-cache");
     assert(clutch::apply_env_kv("CLUTCH_REAL_CC", "C:/LLVM/bin/clang.exe", cfg));
-    assert(cfg.cc == "C:/LLVM/bin/clang.exe");
+    assert(clutch::cfg_cc(cfg) == "C:/LLVM/bin/clang.exe");
 
     var env_cfg = clutch::ClutchConfig { .. };
     assert(clutch::parse_config_toml("[profile.dev]\n\"anser\" = { opt = \"O2\", debug = true }\n", env_cfg));
@@ -430,6 +431,242 @@ fn test_config_invalid_toml() {
     assert(!clutch::parse_config_toml("[profile.dev]\n\"*\" = { opt = \"O0\"\n", cfg));
 }
 
+fn fill_repeat(dst: u8[>..]&, ch: u8, count: i64) {
+    dst.clear();
+    for _ in count {
+        dst.push(ch);
+    }
+}
+
+fn test_path_ref_inline_spill_and_guards() {
+    var arena = clutch::PathOverflowArena { .. };
+    var p = clutch::PathRef { .. };
+
+    assert(clutch::path_ref_len(p) == 0);
+    assert(p.src_kind == clutch::PATH_SRC_INLINE);
+    assert(clutch::path_ref_view(p, arena) == "");
+
+    // Inline path (<= 256 bytes) leaves arena empty.
+    assert(clutch::path_ref_set(p, arena, "src/main.goose"));
+    assert(p.src_kind == clutch::PATH_SRC_INLINE);
+    assert(clutch::path_ref_len(p) == 14);
+    assert(clutch::path_ref_view(p, arena) == "src/main.goose");
+    assert(arena.spill_bytes.len == 0);
+
+    // Exact inline boundary: 256 bytes stays inline, 257 bytes spills.
+    var buf256: u8[>..] = [];
+    fill_repeat(buf256, 'a', 256);
+    assert(clutch::path_ref_set(p, arena, buf256[..]));
+    assert(p.src_kind == clutch::PATH_SRC_INLINE);
+    assert(clutch::path_ref_len(p) == 256);
+    assert(clutch::path_ref_view(p, arena) == buf256[..]);
+    assert(arena.spill_bytes.len == 0);
+
+    var buf257: u8[>..] = [];
+    fill_repeat(buf257, 'b', 257);
+    buf257[0] = 'X';
+    buf257[256] = 'Y';
+    var p257 = clutch::PathRef { .. };
+    assert(clutch::path_ref_set(p257, arena, buf257[..]));
+    assert(p257.src_kind == clutch::PATH_SRC_OVERFLOW);
+    assert(clutch::path_ref_len(p257) == 257);
+    assert(clutch::path_ref_view(p257, arena) == buf257[..]);
+    assert(arena.spill_bytes.len == 257);
+
+    // 600-byte spill path coexists with earlier spilled 257-byte PathRef.
+    var buf600: u8[>..] = [];
+    fill_repeat(buf600, 'c', 600);
+    buf600[0] = 'M';
+    buf600[599] = 'N';
+    assert(clutch::path_ref_set(p, arena, buf600[..]));
+    assert(p.src_kind == clutch::PATH_SRC_OVERFLOW);
+    assert(clutch::path_ref_len(p) == 600);
+    assert(clutch::path_ref_view(p, arena) == buf600[..]);
+    assert(clutch::path_ref_view(p257, arena) == buf257[..]);
+    assert(arena.spill_bytes.len == 857);
+
+    // Self-aliasing set from own view works for both overflow and inline paths.
+    assert(clutch::path_ref_set(p, arena, clutch::path_ref_view(p, arena)));
+    assert(clutch::path_ref_view(p, arena) == buf600[..]);
+
+    // Reject > MAX_OVERFLOW_PATH_BYTES (65536) without mutating dst or arena.
+    var over_max: u8[>..] = [];
+    fill_repeat(over_max, 'd', 65537);
+    let saved_spill_len = arena.spill_bytes.len;
+    assert(!clutch::path_ref_set(p, arena, over_max[..]));
+    assert(arena.spill_bytes.len == saved_spill_len);
+    assert(clutch::path_ref_len(p) == 600);
+    assert(clutch::path_ref_view(p, arena) == buf600[..]);
+
+    // Exact 65536-byte path succeeds in an independent arena.
+    var max_arena = clutch::PathOverflowArena { .. };
+    var p_max = clutch::PathRef { .. };
+    var exact_max: u8[>..] = [];
+    fill_repeat(exact_max, 'e', 65536);
+    exact_max[65535] = 'Z';
+    assert(clutch::path_ref_set(p_max, max_arena, exact_max[..]));
+    assert(clutch::path_ref_len(p_max) == 65536);
+    assert(clutch::path_ref_view(p_max, max_arena) == exact_max[..]);
+
+    // Reject embedded NUL in both inline and spill lengths without mutating dst or arena.
+    var nul_inline: u8[5] = ['a', 'b', 0, 'c', 'd'];
+    assert(!clutch::path_ref_set(p, arena, nul_inline[..]));
+    assert(arena.spill_bytes.len == saved_spill_len);
+    assert(clutch::path_ref_view(p, arena) == buf600[..]);
+
+    var nul_long: u8[>..] = [];
+    fill_repeat(nul_long, 'f', 300);
+    nul_long[280] = 0;
+    assert(!clutch::path_ref_set(p, arena, nul_long[..]));
+    assert(arena.spill_bytes.len == saved_spill_len);
+    assert(clutch::path_ref_view(p, arena) == buf600[..]);
+
+    // path_ref_copy across arenas, same-arena, self-copy, and path_overflow_copy / reset / clear.
+    var dst_arena = clutch::PathOverflowArena { .. };
+    var copied_p = clutch::PathRef { .. };
+    assert(clutch::path_ref_copy(copied_p, dst_arena, p, arena));
+    assert(clutch::path_ref_view(copied_p, dst_arena) == buf600[..]);
+
+    var same_arena_p = clutch::PathRef { .. };
+    assert(clutch::path_ref_copy(same_arena_p, arena, p, arena));
+    assert(clutch::path_ref_view(same_arena_p, arena) == buf600[..]);
+    assert(clutch::path_ref_copy(p, arena, p, arena));
+    assert(clutch::path_ref_view(p, arena) == buf600[..]);
+
+    var cloned_arena = clutch::PathOverflowArena { .. };
+    clutch::path_overflow_copy(cloned_arena, arena);
+    assert(clutch::path_ref_view(p257, cloned_arena) == buf257[..]);
+    assert(clutch::path_ref_view(p, cloned_arena) == buf600[..]);
+
+    clutch::path_ref_clear(p);
+    assert(p.src_kind == clutch::PATH_SRC_INLINE);
+    assert(clutch::path_ref_len(p) == 0);
+    assert(clutch::path_ref_view(p, arena) == "");
+
+    clutch::path_overflow_reset(arena);
+    assert(arena.spill_bytes.len == 0);
+}
+
+fn test_config_path_spill_copy_and_long_start_dir() {
+    var seg400: u8[>..] = [];
+    for i in 400 {
+        if i == 0 {
+            seg400.push('/');
+        } else if i == 200 {
+            seg400.push('/');
+        } else {
+            seg400.push('p');
+        }
+    }
+
+    var cc400: u8[>..] = [];
+    cc400.append(seg400[..]);
+    cc400.append("/clang");
+
+    var entry400: u8[>..] = [];
+    entry400.append(seg400[..]);
+    entry400.append("/entry.goose");
+
+    var out_dir400: u8[>..] = [];
+    out_dir400.append(seg400[..]);
+    out_dir400.append("/out");
+
+    var out_dll400: u8[>..] = [];
+    out_dll400.append(seg400[..]);
+    out_dll400.append("/lib.dll");
+
+    var out_hdr400: u8[>..] = [];
+    out_hdr400.append(seg400[..]);
+    out_hdr400.append("/lib.h");
+
+    var watch_b400: u8[>..] = [];
+    watch_b400.append(seg400[..]);
+    watch_b400.append("/watch_b");
+
+    var toml: u8[>..] = [];
+    toml.append("[toolchain]\ncc = \"");
+    toml.append(cc400[..]);
+    toml.append("\"\n\n[[dll]]\nname = \"long_mod\"\nentry = \"");
+    toml.append(entry400[..]);
+    toml.append("\"\nout_dir = \"");
+    toml.append(out_dir400[..]);
+    toml.append("\"\nout_dll = \"");
+    toml.append(out_dll400[..]);
+    toml.append("\"\nout_header = \"");
+    toml.append(out_hdr400[..]);
+    toml.append("\"\nwatch_dirs = [\"");
+    toml.append(entry400[..]);
+    toml.append("\", \"");
+    toml.append(watch_b400[..]);
+    toml.append("\"]\n");
+
+    var cfg = clutch::ClutchConfig { .. };
+    assert(clutch::parse_config_toml(toml[..], cfg));
+    assert(clutch::cfg_cc(cfg) == cc400[..]);
+    assert(cfg.dlls.len == 1);
+
+    let d .= cfg.dlls[0];
+    assert(clutch::dll_entry(cfg, d) == entry400[..]);
+    assert(clutch::dll_out_dir(cfg, d) == out_dir400[..]);
+    assert(clutch::dll_out_dll(cfg, d) == out_dll400[..]);
+    assert(clutch::dll_out_header(cfg, d) == out_hdr400[..]);
+
+    var expected_watch: u8[>..] = [];
+    expected_watch.append(entry400[..]);
+    expected_watch.push('\n');
+    expected_watch.append(watch_b400[..]);
+    assert(clutch::dll_watch_dirs(cfg, d) == expected_watch[..]);
+
+    // CLUTCH_CACHE_DIR with > 400 bytes spills cleanly, and > 65536 fails without mutating.
+    assert(clutch::apply_env_kv("CLUTCH_CACHE_DIR", out_dir400[..], cfg));
+    assert(clutch::cfg_cache_dir(cfg) == out_dir400[..]);
+
+    var too_long_cache: u8[>..] = [];
+    fill_repeat(too_long_cache, 'q', 65537);
+    assert(!clutch::apply_env_kv("CLUTCH_CACHE_DIR", too_long_cache[..], cfg));
+    assert(clutch::cfg_cache_dir(cfg) == out_dir400[..]);
+
+    // copy_config preserves all spilled paths independently of source mutations.
+    var cloned = clutch::ClutchConfig { .. };
+    clutch::copy_config(cfg, cloned);
+    assert(clutch::parse_config_toml("[build]\nmax_shard_mb = 2\n", cfg));
+    assert(cfg.dlls.len == 0);
+    assert(clutch::cfg_cc(cfg) == "auto");
+    assert(clutch::cfg_cache_dir(cfg) == "");
+
+    assert(clutch::cfg_cc(cloned) == cc400[..]);
+    assert(clutch::cfg_cache_dir(cloned) == out_dir400[..]);
+    assert(cloned.dlls.len == 1);
+    let cd .= cloned.dlls[0];
+    assert(clutch::dll_entry(cloned, cd) == entry400[..]);
+    assert(clutch::dll_out_dir(cloned, cd) == out_dir400[..]);
+    assert(clutch::dll_out_dll(cloned, cd) == out_dll400[..]);
+    assert(clutch::dll_out_header(cloned, cd) == out_hdr400[..]);
+    assert(clutch::dll_watch_dirs(cloned, cd) == expected_watch[..]);
+
+    // load_config handles > 300-byte and > 1100-byte start_dir paths without truncation.
+    make_dir("build");
+    make_dir("build/tmp_long_cfg_test");
+    assert(write_file("build/tmp_long_cfg_test/clutch.toml", "[build]\nmax_shard_mb = 32\n"));
+
+    var deep_start: u8[>..] = [];
+    deep_start.append("build/tmp_long_cfg_test");
+    for _ in 16 {
+        deep_start.push('/');
+        for _ in 70 {
+            deep_start.push('d');
+        }
+    }
+    assert(deep_start.len > 1100);
+
+    var walked_cfg = clutch::ClutchConfig { .. };
+    assert(clutch::load_config(deep_start[..], walked_cfg));
+    assert(walked_cfg.max_shard_mb == 32);
+
+    delete_file("build/tmp_long_cfg_test/clutch.toml");
+    delete_dir("build/tmp_long_cfg_test");
+}
+
 fn main() {
     test_bytes_helpers();
     test_sha256_nist_vectors();
@@ -439,5 +676,7 @@ fn main() {
     test_config_load_upward_and_env();
     test_config_reuse_and_rollback();
     test_config_invalid_toml();
+    test_path_ref_inline_spill_and_guards();
+    test_config_path_spill_copy_and_long_start_dir();
     print("core_test: ok\n");
 }

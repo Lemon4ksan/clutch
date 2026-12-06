@@ -7,5 +7,6 @@ namespace clutch;
 import std;
 
 import core.bytes;
+import core.path;
 import core.hash;
 import core.config;

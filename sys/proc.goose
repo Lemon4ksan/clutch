@@ -5,7 +5,6 @@
 namespace clutch_sys;
 
 import std;
-import core.bytes;
 
 extern fn native_proc_buf_read(handle: u64, offset: i64, dst: u8[:]) -> i64 = "clutch_proc_buf_read";
 extern fn native_proc_buf_free(handle: u64) = "clutch_proc_buf_free";
@@ -104,7 +103,10 @@ fn host_os() -> i32 {
 }
 
 fn setenv(key: const u8[:], val: const u8[:]) -> bool {
-    guard key.len > 0 && clutch::index_of_byte(key, '=') < 0 else { return false; }
+    guard key.len > 0 else { return false; }
+    for b in key {
+        guard b != '=' else { return false; }
+    }
     return native_setenv(key, val) != 0;
 }
 

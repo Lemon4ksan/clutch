@@ -5,7 +5,7 @@
 namespace clutch;
 
 import std;
-import core.bytes;
+import .bytes;
 
 const FNV1A_64_OFFSET: u64 = 14695981039346656037;
 const FNV1A_64_PRIME:  u64 = 1099511628211;

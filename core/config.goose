@@ -6,7 +6,8 @@ namespace clutch;
 
 import std;
 import os;
-import core.bytes;
+import .bytes;
+import .path;
 
 struct ProfileRule {
     profile:    u8[..64]  = [],
@@ -18,31 +19,60 @@ struct ProfileRule {
 }
 
 struct DllTarget {
-    name:        u8[..64]   = [],
-    entry:       u8[..256]  = [],
-    out_dir:     u8[..256]  = [],
-    out_dll:     u8[..256]  = [],
-    out_header:  u8[..256]  = [],
-    watch_dirs:  u8[..1024] = [],
-    goose_flags: u8[..512]  = [],
+    name:        u8[..64]  = [],
+    entry:       PathRef   = PathRef { .. },
+    out_dir:     PathRef   = PathRef { .. },
+    out_dll:     PathRef   = PathRef { .. },
+    out_header:  PathRef   = PathRef { .. },
+    watch_dirs:  PathRef   = PathRef { .. },
+    goose_flags: u8[..512] = [],
 }
 
 root struct ClutchConfig {
-    max_shard_mb:      i64              = 4,
-    coalesce_kb:       i64              = 64,
-    jobs:              i64              = 0,
-    default_profile:   u8[..64]         = [],
-    lto:               u8[..16]         = ['n', 'o', 'n', 'e'],
-    launcher:          u8[..64]         = [],
-    keep_shards:       bool             = false,
-    cc:                u8[..256]        = ['a', 'u', 't', 'o'],
-    cc_flags:          u8[>..]          = [],
-    passthrough_flags: u8[>..]          = [],
-    ld_flags:          u8[>..]          = [],
-    opt_override:      u8[..16]         = [],
-    cache_dir:         u8[..512]        = [],
-    rules:             ProfileRule[>..] = [],
-    dlls:              DllTarget[>..]   = [],
+    max_shard_mb:      i64               = 4,
+    coalesce_kb:       i64               = 64,
+    jobs:              i64               = 0,
+    default_profile:   u8[..64]          = [],
+    lto:               u8[..16]          = ['n', 'o', 'n', 'e'],
+    launcher:          u8[..64]          = [],
+    keep_shards:       bool              = false,
+    cc:                PathRef           = PathRef { inline_buf: ['a', 'u', 't', 'o'], .. },
+    cc_flags:          u8[>..]           = [],
+    passthrough_flags: u8[>..]           = [],
+    ld_flags:          u8[>..]           = [],
+    opt_override:      u8[..16]          = [],
+    cache_dir:         PathRef           = PathRef { .. },
+    path_arena:        PathOverflowArena = PathOverflowArena { .. },
+    rules:             ProfileRule[>..]  = [],
+    dlls:              DllTarget[>..]    = [],
+}
+
+checkfree fn cfg_cache_dir(cfg: const ClutchConfig&) -> const u8[:] {
+    return path_ref_view(cfg.cache_dir, cfg.path_arena);
+}
+
+checkfree fn cfg_cc(cfg: const ClutchConfig&) -> const u8[:] {
+    return path_ref_view(cfg.cc, cfg.path_arena);
+}
+
+checkfree fn dll_entry(cfg: const ClutchConfig&, dll: const DllTarget&) -> const u8[:] {
+    return path_ref_view(dll.entry, cfg.path_arena);
+}
+
+checkfree fn dll_out_dir(cfg: const ClutchConfig&, dll: const DllTarget&) -> const u8[:] {
+    return path_ref_view(dll.out_dir, cfg.path_arena);
+}
+
+checkfree fn dll_out_dll(cfg: const ClutchConfig&, dll: const DllTarget&) -> const u8[:] {
+    return path_ref_view(dll.out_dll, cfg.path_arena);
+}
+
+checkfree fn dll_out_header(cfg: const ClutchConfig&, dll: const DllTarget&) -> const u8[:] {
+    return path_ref_view(dll.out_header, cfg.path_arena);
+}
+
+checkfree fn dll_watch_dirs(cfg: const ClutchConfig&, dll: const DllTarget&) -> const u8[:] {
+    return path_ref_view(dll.watch_dirs, cfg.path_arena);
 }
 
 const SEC_ROOT:      i32 = 0;
@@ -59,8 +89,8 @@ fn ensure_config_defaults(cfg: ClutchConfig&) {
     if cfg.lto.len == 0 {
         set_bounded(cfg.lto, "none");
     }
-    if cfg.cc.len == 0 {
-        set_bounded(cfg.cc, "auto");
+    if path_ref_len(cfg.cc) == 0 {
+        path_ref_set(cfg.cc, cfg.path_arena, "auto");
     }
 }
 
@@ -415,7 +445,7 @@ fn apply_build_kv(key: const u8[:], val: const u8[:], cfg: ClutchConfig&, tmp: u
 fn apply_toolchain_kv(key: const u8[:], val: const u8[:], cfg: ClutchConfig&, tmp: u8[>..]&) -> bool {
     if key == "cc" {
         guard parse_toml_string(val, tmp) else { return false; }
-        return set_bounded(cfg.cc, tmp[..]);
+        return path_ref_set(cfg.cc, cfg.path_arena, tmp[..]);
     }
     if key == "cc_flags" {
         return parse_toml_array(val, cfg.cc_flags, '\n');
@@ -429,30 +459,36 @@ fn apply_toolchain_kv(key: const u8[:], val: const u8[:], cfg: ClutchConfig&, tm
     return true;
 }
 
-fn apply_dll_kv(key: const u8[:], val: const u8[:], dll: DllTarget&, tmp: u8[>..]&) -> bool {
+fn apply_dll_kv(
+    key:   const u8[:],
+    val:   const u8[:],
+    dll:   DllTarget&,
+    arena: PathOverflowArena&,
+    tmp:   u8[>..]&,
+) -> bool {
     if key == "name" {
         guard parse_toml_string(val, tmp) else { return false; }
         return set_bounded(dll.name, tmp[..]);
     }
     if key == "entry" {
         guard parse_toml_string(val, tmp) else { return false; }
-        return set_bounded(dll.entry, tmp[..]);
+        return path_ref_set(dll.entry, arena, tmp[..]);
     }
     if key == "out_dir" {
         guard parse_toml_string(val, tmp) else { return false; }
-        return set_bounded(dll.out_dir, tmp[..]);
+        return path_ref_set(dll.out_dir, arena, tmp[..]);
     }
     if key == "out_dll" {
         guard parse_toml_string(val, tmp) else { return false; }
-        return set_bounded(dll.out_dll, tmp[..]);
+        return path_ref_set(dll.out_dll, arena, tmp[..]);
     }
     if key == "out_header" {
         guard parse_toml_string(val, tmp) else { return false; }
-        return set_bounded(dll.out_header, tmp[..]);
+        return path_ref_set(dll.out_header, arena, tmp[..]);
     }
     if key == "watch_dirs" {
         guard parse_toml_array(val, tmp, '\n') else { return false; }
-        return set_bounded(dll.watch_dirs, tmp[..]);
+        return path_ref_set(dll.watch_dirs, arena, tmp[..]);
     }
     if key == "goose_flags" {
         guard parse_toml_array(val, tmp, '\n') else { return false; }
@@ -573,7 +609,7 @@ fn dispatch_config_entry(
     if sec == SEC_DLL {
         guard cfg.dlls.len > 0 else { return false; }
         let d .= cfg.dlls[cfg.dlls.len - 1];
-        return apply_dll_kv(key, val, d, vbuf);
+        return apply_dll_kv(key, val, d, cfg.path_arena, vbuf);
     }
     return true;
 }
@@ -588,7 +624,25 @@ fn next_line_cursor(text: const u8[:], pos: i64&) -> const u8[:] {
     return line;
 }
 
+fn copy_dll_target(
+    src:       const DllTarget&,
+    src_arena: const PathOverflowArena&,
+    dst:       DllTarget&,
+    dst_arena: PathOverflowArena&,
+) -> bool {
+    guard set_bounded(dst.name, src.name[..]) else { return false; }
+    guard path_ref_copy(dst.entry, dst_arena, src.entry, src_arena) else { return false; }
+    guard path_ref_copy(dst.out_dir, dst_arena, src.out_dir, src_arena) else { return false; }
+    guard path_ref_copy(dst.out_dll, dst_arena, src.out_dll, src_arena) else { return false; }
+    guard path_ref_copy(dst.out_header, dst_arena, src.out_header, src_arena) else { return false; }
+    guard path_ref_copy(dst.watch_dirs, dst_arena, src.watch_dirs, src_arena) else { return false; }
+    guard set_bounded(dst.goose_flags, src.goose_flags[..]) else { return false; }
+    return true;
+}
+
 fn copy_config(src: const ClutchConfig&, dst: ClutchConfig&) {
+    if src .== dst { return; }
+
     dst.max_shard_mb = src.max_shard_mb;
     dst.coalesce_kb = src.coalesce_kb;
     dst.jobs = src.jobs;
@@ -597,9 +651,13 @@ fn copy_config(src: const ClutchConfig&, dst: ClutchConfig&) {
     set_bounded(dst.default_profile, src.default_profile[..]);
     set_bounded(dst.lto, src.lto[..]);
     set_bounded(dst.launcher, src.launcher[..]);
-    set_bounded(dst.cc, src.cc[..]);
     set_bounded(dst.opt_override, src.opt_override[..]);
-    set_bounded(dst.cache_dir, src.cache_dir[..]);
+
+    path_overflow_reset(dst.path_arena);
+    path_ref_clear(dst.cc);
+    path_ref_clear(dst.cache_dir);
+    path_ref_copy(dst.cc, dst.path_arena, src.cc, src.path_arena);
+    path_ref_copy(dst.cache_dir, dst.path_arena, src.cache_dir, src.path_arena);
 
     dst.cc_flags.clear();
     dst.cc_flags.append(src.cc_flags[..]);
@@ -613,8 +671,11 @@ fn copy_config(src: const ClutchConfig&, dst: ClutchConfig&) {
         dst.rules.push(r);
     }
     dst.dlls.clear();
-    for &d in src.dlls {
-        dst.dlls.push(d);
+    for &s_dll in src.dlls {
+        var d_dll = DllTarget { .. };
+        if copy_dll_target(s_dll, src.path_arena, d_dll, dst.path_arena) {
+            dst.dlls.push(d_dll);
+        }
     }
 }
 
@@ -699,7 +760,7 @@ fn is_fs_root(dir: const u8[:]) -> bool {
     return false;
 }
 
-fn truncate_dir(dir: u8[..1024]&, new_len: i64) -> bool {
+fn truncate_dir(dir: u8[>..<]&, new_len: i64) -> bool {
     guard new_len >= 0 && new_len <= dir.len else { return false; }
     while dir.len > new_len {
         dir.pop();
@@ -707,7 +768,13 @@ fn truncate_dir(dir: u8[..1024]&, new_len: i64) -> bool {
     return true;
 }
 
-fn step_parent_dir(dir: u8[..1024]&, rel_ups: i64&) -> bool {
+fn set_grow_bytes(dst: u8[>..<]&, src: const u8[:]) -> bool {
+    dst.clear();
+    dst.append(src);
+    return true;
+}
+
+fn step_parent_dir(dir: u8[>..<]&, rel_ups: i64&) -> bool {
     if is_fs_root(dir[..]) {
         return false;
     }
@@ -715,20 +782,19 @@ fn step_parent_dir(dir: u8[..1024]&, rel_ups: i64&) -> bool {
     let sl = last_index_of_byte(dir[..], '/');
     if sl < 0 {
         if dir[..] == "." {
-            return set_bounded(dir, "..");
+            return set_grow_bytes(dir, "..");
         }
         if dir[..] == ".." {
             guard rel_ups < 16 else { return false; }
             rel_ups++;
-            guard dir.len + 3 <= dir.cap else { return false; }
             dir.append("/..");
             return true;
         }
-        return set_bounded(dir, ".");
+        return set_grow_bytes(dir, ".");
     }
 
     if sl == 0 {
-        return set_bounded(dir, "/");
+        return set_grow_bytes(dir, "/");
     }
     if sl == 2 && dir[1] == ':' {
         return truncate_dir(dir, 3);
@@ -736,7 +802,6 @@ fn step_parent_dir(dir: u8[..1024]&, rel_ups: i64&) -> bool {
     if ends_with(dir[..], "/..") {
         guard rel_ups < 16 else { return false; }
         rel_ups++;
-        guard dir.len + 3 <= dir.cap else { return false; }
         dir.append("/..");
         return true;
     }
@@ -754,16 +819,16 @@ fn load_config(start_dir: const u8[:], cfg: ClutchConfig&) -> bool {
         norm = norm[..norm.len - 1];
     }
 
-    var dir: u8[..1024] = [];
+    var dir: u8[>..<] = [];
     if norm.len == 0 {
-        set_bounded(dir, ".");
+        dir.push('.');
     } else {
-        guard set_bounded(dir, norm) else { return false; }
+        dir.append(norm);
     }
 
-    var cand:    u8[..1088] = [];
-    var rel_ups: i64        = 0;
-    for _ in 64 {
+    var cand:    u8[>..] = [];
+    var rel_ups: i64     = 0;
+    while true {
         cand.clear();
         if dir[..] == "." {
             cand.append("clutch.toml");
@@ -812,10 +877,10 @@ fn apply_env_kv(key: const u8[:], val: const u8[:], cfg: ClutchConfig&) -> bool 
         return set_bounded(cfg.lto, v);
     }
     if key == "CLUTCH_CACHE_DIR" {
-        return set_bounded(cfg.cache_dir, v);
+        return path_ref_set(cfg.cache_dir, cfg.path_arena, v);
     }
     if key == "CLUTCH_REAL_CC" {
-        return set_bounded(cfg.cc, v);
+        return path_ref_set(cfg.cc, cfg.path_arena, v);
     }
     return false;
 }
