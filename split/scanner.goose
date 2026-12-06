@@ -625,11 +625,11 @@ fn extract_fn_name_and_paren(src: const u8[:], start: i64, end: i64) -> Span, i6
     return cand_name, cand_paren;
 }
 
-// Extracts `foo` from `static <ret> (*foo)(<params>);`.
+// Extracts `foo` from a top-level `(*foo)` declarator in `static <ret> (*foo)(<params>);`.
 fn extract_fn_ptr_name(src: const u8[:], start: i64, end: i64) -> Span {
     var i = start;
     while i >= 0 && i < end {
-        let np = step_c_noncode(src, i, end, false);
+        let np = step_c_noncode(src, i, end, true);
         if np != i {
             i = np;
             continue;
@@ -639,9 +639,15 @@ fn extract_fn_ptr_name(src: const u8[:], start: i64, end: i64) -> Span {
             if p < end && src[p] == '*' {
                 p = skip_trivia(src, p + 1, end, true);
                 if p < end && is_c_ident_start(src[p]) {
-                    return next_c_ident(src, p, end);
+                    let id = next_c_ident(src, p, end);
+                    let after = skip_trivia(src, p, end, true);
+                    if after < end && src[after] == ')' {
+                        return id;
+                    }
                 }
             }
+            i = skip_balanced(src, i, end, '(', ')');
+            continue;
         }
         i++;
     }
@@ -830,24 +836,27 @@ fn parse_ext_section(src: const u8[:], start: i64, end: i64, out: ParsedC&) {
             let ptr_name = extract_fn_ptr_name(src, decl_start, decl_end);
             if ptr_name.end > ptr_name.start {
                 let flags = scan_header_flags(src, decl_start, ptr_name.start);
-                out.ext_items.push(DeclItem {
-                    span:     Span { start: decl_start, end: decl_end },
-                    name:     ptr_name,
-                    kind:     DECL_DL_PTR,
-                    flags:    flags,
-                    line_dir: Span { .. },
-                });
-            } else {
-                let name_sp, paren_pos = extract_fn_name_and_paren(src, decl_start, decl_end);
-                let flags = scan_header_flags(src, decl_start, paren_pos);
-                out.ext_items.push(DeclItem {
-                    span:     Span { start: decl_start, end: decl_end },
-                    name:     name_sp,
-                    kind:     DECL_EXT_PROTO,
-                    flags:    flags,
-                    line_dir: Span { .. },
-                });
+                if (flags & FLAG_STATIC) != 0 && starts_with(span_slice(src, ptr_name), "gs_dl") {
+                    out.ext_items.push(DeclItem {
+                        span:     Span { start: decl_start, end: decl_end },
+                        name:     ptr_name,
+                        kind:     DECL_DL_PTR,
+                        flags:    flags,
+                        line_dir: Span { .. },
+                    });
+                    pos = decl_end;
+                    continue;
+                }
             }
+            let name_sp, paren_pos = extract_fn_name_and_paren(src, decl_start, decl_end);
+            let flags = scan_header_flags(src, decl_start, paren_pos);
+            out.ext_items.push(DeclItem {
+                span:     Span { start: decl_start, end: decl_end },
+                name:     name_sp,
+                kind:     DECL_EXT_PROTO,
+                flags:    flags,
+                line_dir: Span { .. },
+            });
         }
         pos = decl_end;
     }
@@ -1030,6 +1039,39 @@ fn inspect_fns_in_block(
     return count, last_name, last_flags;
 }
 
+fn all_digits(s: const u8[:]) -> bool {
+    guard s.len > 0 else { return false; }
+    for c in s {
+        if !is_ascii_digit(c) { return false; }
+    }
+    return true;
+}
+
+// Extracts the base function stem from `<base>_simd<N>[_<M>]` or `<base>_v<N>`, or empty if none.
+fn simd_variant_stem(name: const u8[:]) -> const u8[:] {
+    var search_from: i64 = 1;
+    while search_from >= 0 && search_from < name.len {
+        let rel = index_of(name[search_from..], "_simd");
+        if rel < 0 { break; }
+        let simd_pos = search_from + rel;
+        let tail = name[simd_pos + 5..];
+        var d_end: i64 = 0;
+        while d_end >= 0 && d_end < tail.len && is_ascii_digit(tail[d_end]) {
+            d_end++;
+        }
+        if d_end > 0 &&
+           (d_end == tail.len || (tail[d_end] == '_' && all_digits(tail[d_end + 1..]))) {
+            return name[..simd_pos];
+        }
+        search_from = simd_pos + 1;
+    }
+    let v_pos = last_index_of_byte(name, 'v');
+    if v_pos > 1 && name[v_pos - 1] == '_' && all_digits(name[v_pos + 1..]) {
+        return name[..v_pos - 1];
+    }
+    return name[name.len..];
+}
+
 fn is_simd_dispatcher(
     src:        const u8[:],
     variant_sp: Span,
@@ -1038,21 +1080,13 @@ fn is_simd_dispatcher(
     body_end:   i64,
 ) -> bool {
     let vname = span_slice(src, variant_sp);
-    let dname = span_slice(src, disp_sp);
-    if vname.len > dname.len + 5 && starts_with(vname, dname) &&
-       starts_with(vname[dname.len..], "_simd") {
+    let stem = simd_variant_stem(vname);
+    guard stem.len > 0 else { return false; }
+    if stem == span_slice(src, disp_sp) {
         return true;
     }
-    var p = body_start;
-    while p < body_end {
-        let id = next_c_ident(src, p, body_end);
-        if id.end <= id.start { break; }
-        let s = span_slice(src, id);
-        if s == "gs_simd_level" || (vname.len > 0 && s == vname) {
-            return true;
-        }
-    }
-    return false;
+    return has_ident(src, body_start, body_end, "gs_simd_level") &&
+           has_ident(src, body_start, body_end, vname);
 }
 
 fn emit_pending_simd(
@@ -1111,12 +1145,35 @@ fn parse_code_section(src: const u8[:], start: i64, end: i64, out: ParsedC&) {
                 );
 
                 if has_ident(src, kw.end, le, "GS_SIMD") {
-                    if pending_simd_start < 0 {
+                    let cnt, vname, vflags = inspect_fns_in_block(src, next_p, endif_start);
+                    let vstem = if cnt > 0 {
+                        simd_variant_stem(span_slice(src, vname))
+                    } else {
+                        src[src.len..]
+                    };
+                    let pstem = if pending_simd_start >= 0 {
+                        simd_variant_stem(span_slice(src, pending_simd_variant))
+                    } else {
+                        src[src.len..]
+                    };
+                    let can_chain = pending_simd_start >= 0 && cnt > 0 && pstem.len > 0 &&
+                                    pstem == vstem;
+                    if !can_chain {
+                        emit_pending_simd(
+                            src,
+                            pending_simd_start,
+                            pending_simd_end,
+                            pending_simd_variant,
+                            pending_simd_flags,
+                            pending_simd_line,
+                            out,
+                        );
                         pending_simd_start = pos;
                         pending_simd_line = unit_line;
+                        pending_simd_variant = Span { .. };
+                        pending_simd_flags = 0;
                     }
                     pending_simd_end = endif_end;
-                    let cnt, vname, vflags = inspect_fns_in_block(src, next_p, endif_start);
                     if cnt > 0 {
                         pending_simd_variant = vname;
                         pending_simd_flags = vflags;
