@@ -1,0 +1,23 @@
+# Build & binaries
+/bin/
+/build/
+*.exe
+*.dll
+*.so
+*.dylib
+*.o
+*.obj
+*.a
+*.lib
+*.exp
+*.pdb
+*.ilk
+*.tmp
+
+# Tool & agent scratch
+/.lit/
+/.superpowers/
+/.worktrees/
+.clutch-layout.json
+.clutch-last-build.json
+*.clutch-stamp
