@@ -20,16 +20,24 @@ import driver.argv;
 import driver.toolchain;
 import driver.linker;
 
-fn path_stem(path: const u8[:], out: u8[>..]&) {
-    out.clear();
+fn path_stem_slice(path: const u8[:]) -> const u8[:] {
     var last_sep: i64 = -1;
     for i in path.len {
         if path[i] == '/' || path[i] == '\\' { last_sep = i; }
     }
     var base = if last_sep >= 0 && last_sep + 1 < path.len { path[last_sep + 1..] } else { path };
     let dot = clutch::last_index_of_byte(base, '.');
-    if dot > 0 { base = base[..dot]; }
-    out.append(base);
+    if dot > 0 && dot < base.len { base = base[..dot]; }
+    return base;
+}
+
+fn extract_local_include(line: const u8[:]) -> const u8[:] {
+    let t = clutch::trim_ascii(line);
+    if !clutch::starts_with(t, "#include \"") || t.len <= 11 { return ""; }
+    let rest = t[10..];
+    let q2 = clutch::index_of_byte(rest, '"');
+    if q2 <= 0 || q2 > rest.len { return ""; }
+    return rest[..q2];
 }
 
 fn find_nearby_build_sidecars(src_file: const u8[:], out_list: u8[>..]&) {
@@ -53,6 +61,39 @@ fn find_nearby_build_sidecars(src_file: const u8[:], out_list: u8[>..]&) {
     }
 }
 
+fn copy_one_sibling(h_dir: const u8[:], ext_inc_dir: const u8[:], sib: const u8[:]) {
+    var sib_src: u8[>..] = [];
+    sib_src.append(h_dir);
+    sib_src.push('/');
+    sib_src.append(sib);
+    if file_exists(sib_src[..]) {
+        var sib_dst: u8[>..] = [];
+        sib_dst.append(ext_inc_dir);
+        sib_dst.push('/');
+        sib_dst.append(sib);
+        var sib_parent: u8[>..] = [];
+        dir_of_path(sib_dst[..], sib_parent);
+        if sib_parent.len > 0 { let _ = clutch_sys::mkdir_p(sib_parent[..]); }
+        let _ = clutch_sys::copy_file(sib_src[..], sib_dst[..]);
+    }
+}
+
+fn copy_sibling_includes(hdr_path: const u8[:], ext_inc_dir: const u8[:]) {
+    var h_txt: u8[>..] = [];
+    var h_dir: u8[>..] = [];
+    dir_of_path(hdr_path, h_dir);
+    if !read_file(hdr_path, h_txt) || h_dir.len == 0 { return; }
+    var h_rem: const u8[:] = h_txt[..];
+    while h_rem.len > 0 {
+        let hl, hrest = clutch::take_next_line(h_rem);
+        h_rem = hrest;
+        let sib = extract_local_include(hl);
+        if sib.len > 0 {
+            copy_one_sibling(h_dir[..], ext_inc_dir, sib);
+        }
+    }
+}
+
 // Copies local `#include "..."` files from `common_rt.h` into `<out_dir>/include/ext/` and rewrites include paths.
 fn bundle_local_includes(
     common_rt_path: const u8[:],
@@ -69,70 +110,34 @@ fn bundle_local_includes(
     while rem.len > 0 {
         let line, rest = clutch::take_next_line(rem);
         rem = rest;
-        let t = clutch::trim_ascii(line);
-        if clutch::starts_with(t, "#include \"") && t.len > 11 {
-            let q2 = clutch::index_of_byte(t[10..], '"');
-            if q2 > 0 {
-                let inc_rel = t[10..10 + q2];
-                // Resolve relative to tmp_c_dir (where `goose -o` relativized it) or absolute.
-                src_p.clear();
-                if file_exists(inc_rel) {
-                    src_p.append(inc_rel);
-                } else {
-                    src_p.append(tmp_c_dir);
-                    src_p.push('/');
-                    src_p.append(inc_rel);
+        let inc_rel = extract_local_include(line);
+        if inc_rel.len > 0 {
+            src_p.clear();
+            if file_exists(inc_rel) {
+                src_p.append(inc_rel);
+            } else {
+                src_p.append(tmp_c_dir);
+                src_p.push('/');
+                src_p.append(inc_rel);
+            }
+            if file_exists(src_p[..]) {
+                let _ = clutch_sys::mkdir_p(ext_inc_dir);
+                var bn_start: i64 = 0;
+                for k in inc_rel.len {
+                    if inc_rel[k] == '/' || inc_rel[k] == '\\' { bn_start = k + 1; }
                 }
-                if file_exists(src_p[..]) {
-                    let _ = clutch_sys::mkdir_p(ext_inc_dir);
-                    var bn_start: i64 = 0;
-                    for k in inc_rel.len {
-                        if inc_rel[k] == '/' || inc_rel[k] == '\\' { bn_start = k + 1; }
-                    }
-                    let bn = inc_rel[bn_start..];
-                    dst_p.clear();
-                    dst_p.append(ext_inc_dir);
-                    dst_p.push('/');
-                    dst_p.append(bn);
-                    if clutch_sys::copy_file(src_p[..], dst_p[..]) {
-                        // Also copy direct sibling relative `#include "..."` files if present beside header.
-                        var h_txt: u8[>..] = [];
-                        var h_dir: u8[>..] = [];
-                        dir_of_path(src_p[..], h_dir);
-                        if read_file(src_p[..], h_txt) && h_dir.len > 0 {
-                            var h_rem: const u8[:] = h_txt[..];
-                            while h_rem.len > 0 {
-                                let hl, hrest = clutch::take_next_line(h_rem);
-                                h_rem = hrest;
-                                let ht = clutch::trim_ascii(hl);
-                                if clutch::starts_with(ht, "#include \"") && ht.len > 11 {
-                                    let hq = clutch::index_of_byte(ht[10..], '"');
-                                    if hq > 0 {
-                                        let sib = ht[10..10 + hq];
-                                        var sib_src: u8[>..] = [];
-                                        sib_src.append(h_dir[..]);
-                                        sib_src.push('/');
-                                        sib_src.append(sib);
-                                        if file_exists(sib_src[..]) {
-                                            var sib_dst: u8[>..] = [];
-                                            sib_dst.append(ext_inc_dir);
-                                            sib_dst.push('/');
-                                            sib_dst.append(sib);
-                                            var sib_parent: u8[>..] = [];
-                                            dir_of_path(sib_dst[..], sib_parent);
-                                            if sib_parent.len > 0 { let _ = clutch_sys::mkdir_p(sib_parent[..]); }
-                                            let _ = clutch_sys::copy_file(sib_src[..], sib_dst[..]);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        rewritten.append("#include \"ext/");
-                        rewritten.append(bn);
-                        rewritten.append("\"\n");
-                        changed = true;
-                        continue;
-                    }
+                let bn = inc_rel[bn_start..];
+                dst_p.clear();
+                dst_p.append(ext_inc_dir);
+                dst_p.push('/');
+                dst_p.append(bn);
+                if clutch_sys::copy_file(src_p[..], dst_p[..]) {
+                    copy_sibling_includes(src_p[..], ext_inc_dir);
+                    rewritten.append("#include \"ext/");
+                    rewritten.append(bn);
+                    rewritten.append("\"\n");
+                    changed = true;
+                    continue;
                 }
             }
         }
@@ -142,6 +147,14 @@ fn bundle_local_includes(
     if changed {
         let _ = write_file(common_rt_path, rewritten[..]);
     }
+}
+
+fn write_out_subfile(out_dir: const u8[:], rel: const u8[:], body: const u8[:]) -> bool {
+    var p: u8[>..] = [];
+    p.append(out_dir);
+    p.push('/');
+    p.append(rel);
+    return write_file(p[..], body);
 }
 
 fn write_export_cmake(
@@ -161,14 +174,10 @@ fn write_export_cmake(
         cm.append(".c\n");
     }
     cm.append(")\n\n");
-    if lib_mode == "shared" {
+    if lib_mode == "shared" || lib_mode == "static" {
         cm.append("add_library(");
         cm.append(target_name);
-        cm.append(" SHARED ${CLUTCH_SOURCES})\n");
-    } else if lib_mode == "static" {
-        cm.append("add_library(");
-        cm.append(target_name);
-        cm.append(" STATIC ${CLUTCH_SOURCES})\n");
+        cm.append(if lib_mode == "shared" { " SHARED ${CLUTCH_SOURCES})\n" } else { " STATIC ${CLUTCH_SOURCES})\n" });
     } else {
         cm.append("add_executable(");
         cm.append(target_name);
@@ -176,8 +185,7 @@ fn write_export_cmake(
     }
     cm.append("target_include_directories(");
     cm.append(target_name);
-    cm.append(" PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)\n");
-    cm.append("if(UNIX AND NOT APPLE)\n  target_link_libraries(");
+    cm.append(" PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)\nif(UNIX AND NOT APPLE)\n  target_link_libraries(");
     cm.append(target_name);
     cm.append(" PRIVATE m pthread dl)\nelseif(APPLE)\n  target_link_libraries(");
     cm.append(target_name);
@@ -198,10 +206,7 @@ fn write_export_cmake(
         cm.append(target_name);
         cm.append(" PRIVATE <your_native_libs>)\n");
     }
-    var p: u8[>..] = [];
-    p.append(out_dir);
-    p.append("/CMakeLists.txt");
-    return write_file(p[..], cm[..]);
+    return write_out_subfile(out_dir, "CMakeLists.txt", cm[..]);
 }
 
 fn write_export_makefile(
@@ -212,9 +217,7 @@ fn write_export_makefile(
 ) -> bool {
     var mk: u8[>..] = [];
     mk.append("CC ?= cc\nCFLAGS ?= -O2 -std=c11 -Iinclude");
-    if lib_mode == "shared" {
-        mk.append(" -fPIC");
-    }
+    if lib_mode == "shared" { mk.append(" -fPIC"); }
     mk.append("\nLDFLAGS ?=\n\nSRCS =");
     for &s in emit_res.shards {
         mk.append(" src/");
@@ -223,8 +226,7 @@ fn write_export_makefile(
     }
     mk.append("\nOBJS = $(SRCS:.c=.o)\n\n");
     if lib_mode == "shared" {
-        mk.append("UNAME_S := $(shell uname -s)\n");
-        mk.append("ifeq ($(UNAME_S),Darwin)\nTARGET = lib");
+        mk.append("UNAME_S := $(shell uname -s)\nifeq ($(UNAME_S),Darwin)\nTARGET = lib");
         mk.append(target_name);
         mk.append(".dylib\nSHARED_FLAGS = -dynamiclib\nelse\nTARGET = lib");
         mk.append(target_name);
@@ -239,10 +241,7 @@ fn write_export_makefile(
         mk.append("\n\n$(TARGET): $(OBJS)\n\t$(CC) -o $@ $(OBJS) $(LDFLAGS)\n");
     }
     mk.append("\nsrc/%.o: src/%.c include/common_rt.h\n\t$(CC) $(CFLAGS) -c $< -o $@\n\nclean:\n\trm -f $(OBJS) $(TARGET)\n");
-    var p: u8[>..] = [];
-    p.append(out_dir);
-    p.append("/Makefile");
-    return write_file(p[..], mk[..]);
+    return write_out_subfile(out_dir, "Makefile", mk[..]);
 }
 
 fn write_export_compile_commands(out_dir: const u8[:], emit_res: const clutch::EmitResult&) -> bool {
@@ -267,32 +266,192 @@ fn write_export_compile_commands(out_dir: const u8[:], emit_res: const clutch::E
         js.push('\n');
     }
     js.append("]\n");
+    return write_out_subfile(out_dir, "compile_commands.json", js[..]);
+}
+
+fn print_export_help() {
+    write_stdout("Usage:\n  clutch export <file.goose> -o <out_dir> [options]\n\nExport a Goose program as a standalone multi-file C11 project with CMakeLists.txt,\nMakefile, and compile_commands.json.\n\nOptions:\n  -o <out_dir>             Output directory (required)\n  --lib <static|shared>    Emit a static or shared library target + header\n  --max-shard-mb <N>       Maximum C shard size in MB (default: 4)\n  --no-cmake               Skip CMakeLists.txt generation\n  --no-makefile            Skip Makefile generation\n  --no-compile-commands    Skip compile_commands.json generation\n  --include <hdr.h>        Extra C header passed to goose\n  -D <MACRO>               Preprocessor macro passed to goose\n  -h, --help               Show this help message\n");
+}
+
+fn run_export_codegen(
+    args:     const u8[:][:],
+    src_file: const u8[:],
+    out_dir:  const u8[:],
+    stem:     const u8[:],
+    lib_mode: const u8[:],
+    tmp_c:    const u8[:],
+) -> i32 {
+    var g_argv: u8[>..] = [];
+    push_nul_arg(g_argv, "goose");
+    push_nul_arg(g_argv, "--standalone");
+    push_nul_arg(g_argv, "-o");
+    push_nul_arg(g_argv, tmp_c);
+    if lib_mode == "static" || lib_mode == "shared" {
+        var hdr_out: u8[>..] = [];
+        hdr_out.append(out_dir);
+        hdr_out.append("/include/");
+        hdr_out.append(stem);
+        hdr_out.append(".h");
+        push_nul_arg(g_argv, "--header");
+        push_nul_arg(g_argv, hdr_out[..]);
+    }
+    var seen_src = false;
+    var i: i64 = 0;
+    while i < args.len {
+        let a = args[i];
+        if (a == "-o" || a == "--lib" || a == "--max-shard-mb") && i + 1 < args.len {
+            i += 2;
+        } else if a == "--no-cmake" || a == "--no-makefile" || a == "--no-compile-commands"
+            || a == "--cmake" || a == "--makefile" || a == "--compile-commands" || a == "--standalone"
+        {
+            i++;
+        } else if (a == "--include" || a == "-D") && i + 1 < args.len {
+            push_nul_arg(g_argv, a);
+            push_nul_arg(g_argv, args[i + 1]);
+            i += 2;
+        } else if !clutch::starts_with(a, "-") && !seen_src {
+            seen_src = true;
+            i++;
+        } else {
+            push_nul_arg(g_argv, a);
+            i++;
+        }
+    }
+    push_nul_arg(g_argv, src_file);
+
+    var cap: u8[>..] = [];
+    let g_rc = clutch_sys::exec_argv_capture(g_argv[..], cap);
+    if g_rc != 0 {
+        write_stderr("clutch export: goose codegen failed:\n");
+        write_stderr(cap[..]);
+        let _ = delete_file(tmp_c);
+    }
+    return g_rc;
+}
+
+fn export_parse_and_emit(
+    out_dir:      const u8[:],
+    common_rt:    const u8[:],
+    lib_mode:     const u8[:],
+    tmp_c:        const u8[:],
+    max_shard_mb: i64,
+    emit_res:     clutch::EmitResult&,
+) -> bool {
+    var c_text: u8[>..] = [];
+    if !read_file(tmp_c, c_text) {
+        write_stderr("clutch export: cannot read generated C file\n");
+        return false;
+    }
+    let _ = delete_file(tmp_c);
+
+    var parsed = clutch::ParsedC { .. };
+    if !clutch::parse_goose_c(c_text[..], parsed) {
+        write_stderr("clutch export: failed to parse generated Goose C\n");
+        return false;
+    }
+
+    var cfg = clutch::ClutchConfig { max_shard_mb: max_shard_mb, coalesce_kb: 64, .. };
+    var canon = clutch::CanonTable { .. };
+    clutch::build_canon_table(c_text[..], parsed, canon);
+    var tg = clutch::TypeGraph { .. };
+    clutch::build_type_graph(c_text[..], parsed, tg);
+    var plan = clutch::PartitionPlan { .. };
+    clutch::build_partition_plan(c_text[..], parsed, cfg, "", "", plan);
+
+    let emit_opts = clutch::EmitOptions {
+        out_dir:               out_dir,
+        src_subdir:            "src",
+        header_include_rel:    "common_rt.h",
+        common_rt_out_path:    common_rt,
+        max_consts_shard_mb:   max_shard_mb,
+        emit_files:            true,
+        inject_shared_exports: lib_mode == "shared",
+    };
+    if !clutch::emit_split_project(c_text[..], parsed, canon, tg, plan, emit_opts, emit_res) {
+        write_stderr("clutch export: failed to emit split C project\n");
+        return false;
+    }
+    return true;
+}
+
+fn export_emit_and_write(
+    src_file:     const u8[:],
+    out_dir:      const u8[:],
+    stem:         const u8[:],
+    lib_mode:     const u8[:],
+    tmp_c:        const u8[:],
+    max_shard_mb: i64,
+    want_cmake:   bool,
+    want_make:    bool,
+    want_ccdb:    bool,
+) -> i32 {
     var p: u8[>..] = [];
     p.append(out_dir);
-    p.append("/compile_commands.json");
-    return write_file(p[..], js[..]);
+    p.append("/include/common_rt.h");
+
+    var emit_res = clutch::EmitResult { .. };
+    if !export_parse_and_emit(out_dir, p[..], lib_mode, tmp_c, max_shard_mb, emit_res) {
+        return 1;
+    }
+
+    var ext_inc_dir: u8[>..] = [];
+    ext_inc_dir.append(out_dir);
+    ext_inc_dir.append("/include/ext");
+    bundle_local_includes(p[..], out_dir, ext_inc_dir[..]);
+
+    find_nearby_build_sidecars(src_file, p);
+    if p.len > 0 {
+        write_stderr("clutch export: warning: native .build sidecar(s) detected beside source; link native sources/libs manually in CMakeLists.txt:\n");
+        write_stderr(p[..]);
+    }
+
+    if want_cmake && !write_export_cmake(out_dir, stem, lib_mode, emit_res, p[..]) {
+        write_stderr("clutch export: failed to write CMakeLists.txt\n");
+        return 1;
+    }
+    if want_make && !write_export_makefile(out_dir, stem, lib_mode, emit_res) {
+        write_stderr("clutch export: failed to write Makefile\n");
+        return 1;
+    }
+    if want_ccdb && !write_export_compile_commands(out_dir, emit_res) {
+        write_stderr("clutch export: failed to write compile_commands.json\n");
+        return 1;
+    }
+
+    p.clear();
+    p.append("exported ");
+    clutch::append_i64(p, emit_res.shards.len);
+    p.append(" C shard(s) to ");
+    p.append(out_dir);
+    p.push('\n');
+    write_stdout(p[..]);
+    return 0;
 }
 
 fn cmd_export(args: const u8[:][:]) -> i32 {
-    var src_file: u8[>..]  = [];
-    var out_dir:  u8[>..]  = [];
-    var lib_mode: u8[..16] = [];
+    for hi in args.len {
+        if args[hi] == "--" { break; }
+        if args[hi] == "--help" || args[hi] == "-h" {
+            print_export_help();
+            return 0;
+        }
+    }
+    var src_idx: i64 = -1;
+    var out_idx: i64 = -1;
+    var lib_idx: i64 = -1;
     var want_cmake = true;
     var want_make = true;
     var want_ccdb = true;
     var max_shard_mb: i64 = 4;
-    var extra_arena = clutch::PathOverflowArena { .. };
-    var extra_goose: clutch::PathRef[>..] = [];
 
     var i: i64 = 0;
     while i < args.len {
         let a = args[i];
         if a == "-o" && i + 1 < args.len {
-            out_dir.clear();
-            out_dir.append(args[i + 1]);
+            out_idx = i + 1;
             i += 2;
         } else if a == "--lib" && i + 1 < args.len {
-            clutch::set_bounded(lib_mode, args[i + 1]);
+            lib_idx = i + 1;
             i += 2;
         } else if a == "--max-shard-mb" && i + 1 < args.len {
             let n, ok = clutch::parse_i64(args[i + 1]);
@@ -307,157 +466,63 @@ fn cmd_export(args: const u8[:][:]) -> i32 {
         } else if a == "--no-compile-commands" {
             want_ccdb = false;
             i++;
-        } else if a == "--cmake" || a == "--makefile" || a == "--compile-commands" || a == "--standalone" {
-            i++;
         } else if (a == "--include" || a == "-D") && i + 1 < args.len {
-            push_arg_ref(extra_goose, extra_arena, a);
-            push_arg_ref(extra_goose, extra_arena, args[i + 1]);
             i += 2;
-        } else if !clutch::starts_with(a, "-") && src_file.len == 0 {
-            src_file.append(a);
+        } else if !clutch::starts_with(a, "-") && src_idx < 0 {
+            src_idx = i;
             i++;
         } else {
-            push_arg_ref(extra_goose, extra_arena, a);
             i++;
         }
     }
 
+    if src_idx < 0 || src_idx >= args.len || out_idx < 0 || out_idx >= args.len {
+        write_stderr("usage: clutch export <file.goose> -o <out_dir> [--lib static|shared] [--max-shard-mb N] [--include hdr.h] [-D MACRO]\n");
+        return 2;
+    }
+    let src_file = args[src_idx];
+    let out_dir = args[out_idx];
+    let lib_mode: const u8[:] = if lib_idx >= 0 && lib_idx < args.len { args[lib_idx] } else { "" };
     if src_file.len == 0 || out_dir.len == 0 {
         write_stderr("usage: clutch export <file.goose> -o <out_dir> [--lib static|shared] [--max-shard-mb N] [--include hdr.h] [-D MACRO]\n");
         return 2;
     }
-    if lib_mode.len > 0 && lib_mode[..] != "static" && lib_mode[..] != "shared" {
+    if lib_mode.len > 0 && lib_mode != "static" && lib_mode != "shared" {
         write_stderr("clutch export: --lib must be 'static' or 'shared' (got '");
-        write_stderr(lib_mode[..]);
+        write_stderr(lib_mode);
         write_stderr("')\n");
         return 2;
     }
 
-    var inc_dir: u8[>..] = [];
-    inc_dir.append(out_dir[..]);
-    inc_dir.append("/include");
-    var src_dir: u8[>..] = [];
-    src_dir.append(out_dir[..]);
-    src_dir.append("/src");
-    if !clutch_sys::mkdir_p(inc_dir[..]) || !clutch_sys::mkdir_p(src_dir[..]) {
+    var p: u8[>..] = [];
+    p.append(out_dir);
+    p.append("/include");
+    let ok_inc = clutch_sys::mkdir_p(p[..]);
+    p.clear();
+    p.append(out_dir);
+    p.append("/src");
+    if !ok_inc || !clutch_sys::mkdir_p(p[..]) {
         write_stderr("clutch export: cannot create output directories\n");
         return 1;
     }
 
-    var stem: u8[>..] = [];
-    path_stem(src_file[..], stem);
+    let stem = path_stem_slice(src_file);
+    p.clear();
+    p.append(out_dir);
+    p.append("/.clutch_export_tmp.c");
 
-    var tmp_c: u8[>..] = [];
-    tmp_c.append(out_dir[..]);
-    tmp_c.append("/.clutch_export_tmp.c");
+    let g_rc = run_export_codegen(args, src_file, out_dir, stem, lib_mode, p[..]);
+    if g_rc != 0 { return g_rc; }
 
-    var g_argv: u8[>..] = [];
-    push_nul_arg(g_argv, "goose");
-    push_nul_arg(g_argv, "--standalone");
-    push_nul_arg(g_argv, "-o");
-    push_nul_arg(g_argv, tmp_c[..]);
-    if lib_mode[..] == "static" || lib_mode[..] == "shared" {
-        var hdr_out: u8[>..] = [];
-        hdr_out.append(inc_dir[..]);
-        hdr_out.push('/');
-        hdr_out.append(stem[..]);
-        hdr_out.append(".h");
-        push_nul_arg(g_argv, "--header");
-        push_nul_arg(g_argv, hdr_out[..]);
-    }
-    for ei in extra_goose.len {
-        push_nul_arg(g_argv, clutch::path_ref_view(extra_goose[ei], extra_arena));
-    }
-    push_nul_arg(g_argv, src_file[..]);
-
-    var cap: u8[>..] = [];
-    let g_rc = clutch_sys::exec_argv_capture(g_argv[..], cap);
-    if g_rc != 0 {
-        write_stderr("clutch export: goose codegen failed:\n");
-        write_stderr(cap[..]);
-        let _ = delete_file(tmp_c[..]);
-        return g_rc;
-    }
-
-    var c_text: u8[>..] = [];
-    if !read_file(tmp_c[..], c_text) {
-        write_stderr("clutch export: cannot read generated C file\n");
-        return 1;
-    }
-    let _ = delete_file(tmp_c[..]);
-
-    var parsed = clutch::ParsedC { .. };
-    if !clutch::parse_goose_c(c_text[..], parsed) {
-        write_stderr("clutch export: failed to parse generated Goose C\n");
-        return 1;
-    }
-
-    var cfg = clutch::ClutchConfig { max_shard_mb: max_shard_mb, coalesce_kb: 64, .. };
-    var canon = clutch::CanonTable { .. };
-    clutch::build_canon_table(c_text[..], parsed, canon);
-    var tg = clutch::TypeGraph { .. };
-    clutch::build_type_graph(c_text[..], parsed, tg);
-    var plan = clutch::PartitionPlan { .. };
-    clutch::build_partition_plan(c_text[..], parsed, cfg, "", "", plan);
-
-    var common_rt_out: u8[>..] = [];
-    common_rt_out.append(inc_dir[..]);
-    common_rt_out.append("/common_rt.h");
-
-    var emit_res = clutch::EmitResult { .. };
-    let emit_opts = clutch::EmitOptions {
-        out_dir:               out_dir[..],
-        src_subdir:            "src",
-        header_include_rel:    "common_rt.h",
-        common_rt_out_path:    common_rt_out[..],
-        max_consts_shard_mb:   max_shard_mb,
-        emit_files:            true,
-        inject_shared_exports: lib_mode[..] == "shared",
-    };
-    if !clutch::emit_split_project(c_text[..], parsed, canon, tg, plan, emit_opts, emit_res) {
-        write_stderr("clutch export: failed to emit split C project\n");
-        return 1;
-    }
-
-    // Copy any local `#include "..."` headers into `<out_dir>/include/ext/`.
-    var ext_inc_dir: u8[>..] = [];
-    ext_inc_dir.append(inc_dir[..]);
-    ext_inc_dir.append("/ext");
-    bundle_local_includes(common_rt_out[..], out_dir[..], ext_inc_dir[..]);
-
-    // Detect nearby native `.build` sidecars and warn clearly.
-    var native_sidecars: u8[>..] = [];
-    find_nearby_build_sidecars(src_file[..], native_sidecars);
-    if native_sidecars.len > 0 {
-        write_stderr("clutch export: warning: native .build sidecar(s) detected beside source; link native sources/libs manually in CMakeLists.txt:\n");
-        write_stderr(native_sidecars[..]);
-    }
-
-    if want_cmake {
-        if !write_export_cmake(out_dir[..], stem[..], lib_mode[..], emit_res, native_sidecars[..]) {
-            write_stderr("clutch export: failed to write CMakeLists.txt\n");
-            return 1;
-        }
-    }
-    if want_make {
-        if !write_export_makefile(out_dir[..], stem[..], lib_mode[..], emit_res) {
-            write_stderr("clutch export: failed to write Makefile\n");
-            return 1;
-        }
-    }
-    if want_ccdb {
-        if !write_export_compile_commands(out_dir[..], emit_res) {
-            write_stderr("clutch export: failed to write compile_commands.json\n");
-            return 1;
-        }
-    }
-
-    var done_msg: u8[>..] = [];
-    done_msg.append("exported ");
-    clutch::append_i64(done_msg, emit_res.shards.len);
-    done_msg.append(" C shard(s) to ");
-    done_msg.append(out_dir[..]);
-    done_msg.push('\n');
-    write_stdout(done_msg[..]);
-    return 0;
+    return export_emit_and_write(
+        src_file,
+        out_dir,
+        stem,
+        lib_mode,
+        p[..],
+        max_shard_mb,
+        want_cmake,
+        want_make,
+        want_ccdb,
+    );
 }

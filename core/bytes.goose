@@ -88,12 +88,14 @@ fn last_index_of_byte(s: const u8[:], b: u8) -> i64 {
 
 fn index_of(s: const u8[:], needle: const u8[:]) -> i64 {
     if needle.len == 0 { return 0; }
-    guard s.len >= needle.len else { return -1; }
-    let limit = s.len - needle.len;
-    for i in 0..limit + 1 {
-        if s[i..i + needle.len] == needle {
+    var rem = s;
+    var i: i64 = 0;
+    while rem.len >= needle.len {
+        if rem[..needle.len] == needle {
             return i;
         }
+        rem = rem[1..];
+        i++;
     }
     return -1;
 }

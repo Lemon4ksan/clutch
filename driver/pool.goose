@@ -90,6 +90,23 @@ fn validate_sanitizers_for_toolchain(
     return true;
 }
 
+fn set_truncated<B>(dst: B&, src: const u8[:]) {
+    dst.clear();
+    var lim = src.len;
+    if lim > dst.cap { lim = dst.cap; }
+    dst.append(src[..lim]);
+}
+
+fn format_tmp_obj_path(work_dir: const u8[:], shard_name: const u8[:], style: i32, out: u8[>..]&) {
+    out.clear();
+    out.append(work_dir);
+    out.push('/');
+    out.append(shard_name);
+    out.append(".tmp.");
+    clutch::append_i64(out, clutch_sys::pid());
+    out.append(obj_ext_for_style(style));
+}
+
 fn merge_sanitizer_csv(dst: u8[..128]&, add_csv: const u8[:]) {
     var rem: const u8[:] = add_csv;
     while rem.len > 0 {
@@ -123,6 +140,12 @@ fn effective_opt_flag(opt_s: const u8[:], style: i32, out: u8[..16]&) {
     }
 }
 
+inline fn push_sig_arg(argv_nul: u8[>..]&, flags_sig: u8[>..]&, arg: const u8[:]) {
+    push_nul_arg(argv_nul, arg);
+    flags_sig.append(arg);
+    flags_sig.push(' ');
+}
+
 fn build_shard_compile_argv_and_sig(
     tc:            const ResolvedToolchain&,
     cfg:           const clutch::ClutchConfig&,
@@ -148,33 +171,25 @@ fn build_shard_compile_argv_and_sig(
     push_nul_arg(argv_nul, cc_p);
 
     for i in tc.abi_flags.len {
-        let f = clutch::path_ref_view(tc.abi_flags[i], tc.path_arena);
-        push_nul_arg(argv_nul, f);
-        flags_sig.append(f);
-        flags_sig.push(' ');
+        push_sig_arg(argv_nul, flags_sig, clutch::path_ref_view(tc.abi_flags[i], tc.path_arena));
     }
 
     var opt_flag: u8[..16] = [];
     effective_opt_flag(eff_opt, tc.style, opt_flag);
-    push_nul_arg(argv_nul, opt_flag[..]);
-    flags_sig.append(opt_flag[..]);
-    flags_sig.push(' ');
+    push_sig_arg(argv_nul, flags_sig, opt_flag[..]);
 
     if eff_debug {
         if tc.style == STYLE_MSVC {
-            push_nul_arg(argv_nul, "/DGS_DEBUG=1");
-            push_nul_arg(argv_nul, "/Zi");
-            flags_sig.append("/DGS_DEBUG=1 /Zi ");
+            push_sig_arg(argv_nul, flags_sig, "/DGS_DEBUG=1");
+            push_sig_arg(argv_nul, flags_sig, "/Zi");
         } else {
-            push_nul_arg(argv_nul, "-DGS_DEBUG=1");
-            push_nul_arg(argv_nul, "-g");
-            flags_sig.append("-DGS_DEBUG=1 -g ");
+            push_sig_arg(argv_nul, flags_sig, "-DGS_DEBUG=1");
+            push_sig_arg(argv_nul, flags_sig, "-g");
         }
     }
 
     if use_thin_lto && shard.kind != clutch::SHARD_CONSTS {
-        push_nul_arg(argv_nul, "-flto=thin");
-        flags_sig.append("-flto=thin ");
+        push_sig_arg(argv_nul, flags_sig, "-flto=thin");
     }
 
     if eff_san.len > 0 && shard.kind != clutch::SHARD_CONSTS {
@@ -185,35 +200,27 @@ fn build_shard_compile_argv_and_sig(
                 rem = rest;
                 let t = clutch::trim_ascii(tok);
                 if t == "address" {
-                    push_nul_arg(argv_nul, "/fsanitize=address");
-                    flags_sig.append("/fsanitize=address ");
+                    push_sig_arg(argv_nul, flags_sig, "/fsanitize=address");
                 } else if t == "undefined" {
-                    push_nul_arg(argv_nul, "-fsanitize=undefined");
-                    flags_sig.append("-fsanitize=undefined ");
+                    push_sig_arg(argv_nul, flags_sig, "-fsanitize=undefined");
                 }
             }
         } else {
-            var sf: u8[>..] = [];
-            sf.append("-fsanitize=");
-            sf.append(eff_san);
-            push_nul_arg(argv_nul, sf[..]);
-            flags_sig.append(sf[..]);
+            push_prefixed_nul_arg(argv_nul, "-fsanitize=", eff_san);
+            flags_sig.append("-fsanitize=");
+            flags_sig.append(eff_san);
             flags_sig.push(' ');
         }
     }
 
     if parsed_args.is_shared && tc.style != STYLE_MSVC && clutch_sys::host_os() != 1 {
-        push_nul_arg(argv_nul, "-fPIC");
-        flags_sig.append("-fPIC ");
+        push_sig_arg(argv_nul, flags_sig, "-fPIC");
     }
 
     // Forward original non-opt/non-debug compile flags from goose.
     for i in parsed_args.compile_flags.len {
         let cf = clutch::path_ref_view(parsed_args.compile_flags[i], parsed_args.path_arena);
-        if cf.len == 0 { continue; }
-        push_nul_arg(argv_nul, cf);
-        flags_sig.append(cf);
-        flags_sig.push(' ');
+        if cf.len > 0 { push_sig_arg(argv_nul, flags_sig, cf); }
     }
 
     // Append user [toolchain].cc_flags (newline-delimited blob).
@@ -221,34 +228,24 @@ fn build_shard_compile_argv_and_sig(
     while cc_rem.len > 0 {
         let f, rest = clutch::take_next_line(cc_rem);
         cc_rem = rest;
-        if f.len == 0 { continue; }
-        push_nul_arg(argv_nul, f);
-        flags_sig.append(f);
-        flags_sig.push(' ');
+        if f.len > 0 { push_sig_arg(argv_nul, flags_sig, f); }
     }
 
     // Ensure `#include "common_rt.h"` resolves from shard dir / common_rt_dir.
     if common_rt_dir.len > 0 {
-        var inc: u8[>..] = [];
-        inc.append(if tc.style == STYLE_MSVC { "/I" } else { "-I" });
-        inc.append(common_rt_dir);
-        push_nul_arg(argv_nul, inc[..]);
+        push_prefixed_nul_arg(argv_nul, if tc.style == STYLE_MSVC { "/I" } else { "-I" }, common_rt_dir);
     }
 
     if tc.style == STYLE_MSVC {
         push_nul_arg(argv_nul, "/nologo");
         push_nul_arg(argv_nul, "/c");
         push_nul_arg(argv_nul, shard_c_path);
-        var fo: u8[>..] = [];
-        fo.append("/Fo:");
-        fo.append(tmp_obj_path);
-        push_nul_arg(argv_nul, fo[..]);
+        push_prefixed_nul_arg(argv_nul, "/Fo:", tmp_obj_path);
         if eff_debug {
-            var fd: u8[>..] = [];
-            fd.append("/Fd:");
-            fd.append(tmp_obj_path);
-            fd.append(".pdb");
-            push_nul_arg(argv_nul, fd[..]);
+            argv_nul.append("/Fd:");
+            argv_nul.append(tmp_obj_path);
+            argv_nul.append(".pdb");
+            argv_nul.push(0);
         }
     } else {
         push_nul_arg(argv_nul, "-c");
@@ -299,8 +296,7 @@ fn compile_shards_parallel(
 
     // Pass 1: discover union of active sanitizers across code shards (for support shards & link step).
     var union_san: u8[..128] = [];
-    for i in n {
-        let s .= emit.shards[i];
+    for &s in emit.shards {
         if s.kind != clutch::SHARD_CODE { continue; }
         let s_ns = clutch::path_ref_view(s.ns, emit.path_arena);
         var rule = clutch::ProfileRule { .. };
@@ -327,7 +323,6 @@ fn compile_shards_parallel(
     var miss_indices:  i64[>..]      = [];
     var miss_keys:     u8[..64][>..] = [];
     var miss_argv_off: i64[>..]      = [];
-    var miss_argv_len: i64[>..]      = [];
     var miss_argv_all: u8[>..]       = [];
 
     var key_buf:   u8[>..] = [];
@@ -345,8 +340,8 @@ fn compile_shards_parallel(
     };
 
     // Pass 2: resolve flags per shard, check cache, queue misses.
-    for i in n {
-        let s .= emit.shards[i];
+    var i: i64 = 0;
+    for &s in emit.shards {
         var eff_opt:   u8[..16]  = [];
         var eff_debug: bool      = parsed_args.debug_flag;
         var eff_san:   u8[..128] = [];
@@ -362,12 +357,8 @@ fn compile_shards_parallel(
                 if cfg.opt_override.len == 0 && rule.opt.len > 0 {
                     clutch::set_bounded(eff_opt, rule.opt[..]);
                 }
-                if rule.has_debug {
-                    eff_debug = rule.debug;
-                }
-                if rule.sanitizers.len > 0 {
-                    clutch::set_bounded(eff_san, rule.sanitizers[..]);
-                }
+                if rule.has_debug { eff_debug = rule.debug; }
+                if rule.sanitizers.len > 0 { clutch::set_bounded(eff_san, rule.sanitizers[..]); }
             }
         } else {
             // Support shards (`gs_runtime`, `gs_data`, `gs_entry`) inherit union sanitizers.
@@ -375,13 +366,7 @@ fn compile_shards_parallel(
         }
 
         let shard_c = clutch::path_ref_view(s.c_path, emit.path_arena);
-        tmp_obj.clear();
-        tmp_obj.append(work_dir);
-        tmp_obj.push('/');
-        tmp_obj.append(s.name[..]);
-        tmp_obj.append(".tmp.");
-        clutch::append_i64(tmp_obj, clutch_sys::pid());
-        tmp_obj.append(obj_ext_for_style(tc.style));
+        format_tmp_obj_path(work_dir, s.name[..], tc.style, tmp_obj);
 
         build_shard_compile_argv_and_sig(
             tc, cfg, parsed_args, s, shard_c, common_rt_dir[..], tmp_obj[..],
@@ -394,15 +379,13 @@ fn compile_shards_parallel(
         var cached_meta = ShardMeta { .. };
         if cache_root.len > 0 && cache_lookup(cache_root, key_buf[..], tc.style, obj_buf, cached_meta) {
             let s_ns = clutch::path_ref_view(s.ns, emit.path_arena);
-            let nlim = min(s_ns.len, cached_meta.ns.cap);
-            cached_meta.ns.clear();
-            cached_meta.ns.append(s_ns[..nlim]);
+            set_truncated(cached_meta.ns, s_ns);
             clutch::set_bounded(cached_meta.shard, s.name[..]);
             cached_meta.c_bytes = s.c_bytes;
             cached_meta.fn_count = s.fn_count;
             cached_meta.cache_hit = true;
-            out.metas[i] = cached_meta;
-            guard clutch::path_ref_set(out.obj_paths[i], out.path_arena, obj_buf[..]) else {
+            if i >= 0 && i < out.metas.len { out.metas[i] = cached_meta; }
+            guard i >= 0 && i < out.obj_paths.len && clutch::path_ref_set(out.obj_paths[i], out.path_arena, obj_buf[..]) else {
                 err_out.append("path overflow storing cached obj path");
                 return false;
             }
@@ -413,15 +396,16 @@ fn compile_shards_parallel(
             clutch::set_bounded(k64, key_buf[..]);
             miss_keys.push(k64);
             miss_argv_off.push(miss_argv_all.len);
-            miss_argv_len.push(argv_buf.len);
             miss_argv_all.append(argv_buf[..]);
             out.misses++;
         }
+        i++;
     }
 
     if miss_indices.len == 0 {
         return true;
     }
+    miss_argv_off.push(miss_argv_all.len);
 
     guard clutch_sys::mkdir_p(work_dir) else {
         err_out.append("cannot create compile work dir: ");
@@ -449,49 +433,47 @@ fn compile_shards_parallel(
     while next_miss < miss_indices.len || active > 0 {
         while !failed && active < max_workers && next_miss < miss_indices.len {
             // Find free slot.
-            var free_slot: i32 = -1;
-            for sl in max_workers {
+            var free_slot: i64 = -1;
+            for sl in slots.len {
                 if slots[sl].shard_idx < 0 {
                     free_slot = sl;
                     break;
                 }
             }
-            if free_slot < 0 { break; }
+            if free_slot < 0 || free_slot >= slots.len { break; }
 
             let mi = next_miss;
             next_miss++;
+            if mi + 1 >= miss_argv_off.len || mi >= miss_keys.len { break; }
             let si = miss_indices[mi];
+            if si < 0 || si >= emit.shards.len { continue; }
             let s .= emit.shards[si];
 
-            var tmp_o: u8[>..] = [];
-            tmp_o.append(work_dir);
-            tmp_o.push('/');
-            tmp_o.append(s.name[..]);
-            tmp_o.append(".tmp.");
-            clutch::append_i64(tmp_o, clutch_sys::pid());
-            tmp_o.append(obj_ext_for_style(tc.style));
+            format_tmp_obj_path(work_dir, s.name[..], tc.style, tmp_obj);
 
-            var log_p: u8[>..] = [];
-            log_p.append(work_dir);
-            log_p.push('/');
-            log_p.append(s.name[..]);
-            log_p.append(".log");
+            flags_sig.clear();
+            flags_sig.append(work_dir);
+            flags_sig.push('/');
+            flags_sig.append(s.name[..]);
+            flags_sig.append(".log");
 
             let a_off = miss_argv_off[mi];
-            let a_len = miss_argv_len[mi];
-            let argv_slice = miss_argv_all[a_off..a_off + a_len];
+            let a_end = miss_argv_off[mi + 1];
+            if a_off < 0 || a_end < a_off || a_end > miss_argv_all.len { break; }
+            let argv_slice = miss_argv_all[a_off..a_end];
 
-            if !clutch_sys::pool_spawn(free_slot, argv_slice, log_p[..], "") {
+            if !clutch_sys::pool_spawn(free_slot as i32, argv_slice, flags_sig[..], "") {
                 failed = true;
                 err_out.append("failed to spawn C compiler for shard ");
                 err_out.append(s.name[..]);
                 err_out.push('\n');
                 break;
             }
-            slots[free_slot].shard_idx = si;
-            clutch::set_bounded(slots[free_slot].cache_key, miss_keys[mi][..]);
-            clutch::path_ref_set(slots[free_slot].tmp_obj, slot_arena, tmp_o[..]);
-            clutch::path_ref_set(slots[free_slot].log_path, slot_arena, log_p[..]);
+            let slot .= slots[free_slot];
+            slot.shard_idx = si;
+            slot.cache_key = miss_keys[mi];
+            clutch::path_ref_set(slot.tmp_obj, slot_arena, tmp_obj[..]);
+            clutch::path_ref_set(slot.log_path, slot_arena, flags_sig[..]);
             active++;
         }
 
@@ -501,16 +483,18 @@ fn compile_shards_parallel(
         var rss_kb: i64 = 0;
         var el_ms:  i64 = 0;
         let done_slot = clutch_sys::pool_wait_any(rc, rss_kb, el_ms);
-        if done_slot < 0 { break; }
+        if done_slot < 0 || done_slot >= slots.len { break; }
         active--;
 
-        let si = slots[done_slot].shard_idx;
-        slots[done_slot].shard_idx = -1;
+        let dslot .= slots[done_slot];
+        let si = dslot.shard_idx;
+        dslot.shard_idx = -1;
         if rss_kb > out.peak_rss_kb { out.peak_rss_kb = rss_kb; }
+        if si < 0 || si >= emit.shards.len { continue; }
 
         let s .= emit.shards[si];
-        let tmp_o_v = clutch::path_ref_view(slots[done_slot].tmp_obj, slot_arena);
-        let log_p_v = clutch::path_ref_view(slots[done_slot].log_path, slot_arena);
+        let tmp_o_v = clutch::path_ref_view(dslot.tmp_obj, slot_arena);
+        let log_p_v = clutch::path_ref_view(dslot.log_path, slot_arena);
 
         if rc != 0 {
             failed = true;
@@ -519,9 +503,9 @@ fn compile_shards_parallel(
             err_out.append(" (exit ");
             clutch::append_i64(err_out, rc);
             err_out.append("):\n");
-            var log_txt: u8[>..] = [];
-            if read_file(log_p_v, log_txt) {
-                err_out.append(log_txt[..]);
+            obj_buf.clear();
+            if read_file(log_p_v, obj_buf) {
+                err_out.append(obj_buf[..]);
             }
             let _ = delete_file(tmp_o_v);
             let _ = delete_file(log_p_v);
@@ -539,9 +523,7 @@ fn compile_shards_parallel(
             ..
         };
         let s_ns_m = clutch::path_ref_view(s.ns, emit.path_arena);
-        let mlim = min(s_ns_m.len, m.ns.cap);
-        m.ns.clear();
-        m.ns.append(s_ns_m[..mlim]);
+        set_truncated(m.ns, s_ns_m);
         clutch::set_bounded(m.shard, s.name[..]);
         var tb: i64 = 0;
         var rb: i64 = 0;
@@ -552,18 +534,18 @@ fn compile_shards_parallel(
             m.data_bytes = db;
         }
 
-        var final_o: u8[>..] = [];
+        obj_buf.clear();
         if cache_root.len == 0 {
-            final_o.append(tmp_o_v);
-        } else if !cache_publish(cache_root, slots[done_slot].cache_key[..], tc.style, tmp_o_v, m, final_o) {
+            obj_buf.append(tmp_o_v);
+        } else if !cache_publish(cache_root, dslot.cache_key[..], tc.style, tmp_o_v, m, obj_buf) {
             failed = true;
             err_out.append("failed to publish cached object for shard ");
             err_out.append(s.name[..]);
             err_out.push('\n');
             continue;
         }
-        out.metas[si] = m;
-        guard clutch::path_ref_set(out.obj_paths[si], out.path_arena, final_o[..]) else {
+        if si < out.metas.len { out.metas[si] = m; }
+        guard si < out.obj_paths.len && clutch::path_ref_set(out.obj_paths[si], out.path_arena, obj_buf[..]) else {
             failed = true;
             err_out.append("path overflow storing published obj path\n");
             continue;

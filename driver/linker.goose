@@ -77,6 +77,12 @@ fn push_nul_arg(argv_nul: u8[>..]&, arg: const u8[:]) {
     argv_nul.push(0);
 }
 
+fn push_prefixed_nul_arg(argv_nul: u8[>..]&, prefix: const u8[:], val: const u8[:]) {
+    argv_nul.append(prefix);
+    argv_nul.append(val);
+    argv_nul.push(0);
+}
+
 fn append_sanitizer_link_flags(
     tc:                const ResolvedToolchain&,
     active_sanitizers: const u8[:],
@@ -97,10 +103,21 @@ fn append_sanitizer_link_flags(
         }
         return;
     }
-    var flag: u8[>..] = [];
-    flag.append("-fsanitize=");
-    flag.append(active_sanitizers);
-    push_nul_arg(argv_nul, flag[..]);
+    push_prefixed_nul_arg(argv_nul, "-fsanitize=", active_sanitizers);
+}
+
+fn append_rsp_inputs(
+    refs:  const clutch::PathRef[:],
+    arena: const clutch::PathOverflowArena&,
+    style: i32,
+    out:   u8[>..]&,
+) {
+    for i in refs.len {
+        let p = clutch::path_ref_view(refs[i], arena);
+        if p.len == 0 { continue; }
+        format_rsp_path(p, style, out);
+        out.push('\n');
+    }
 }
 
 fn link_objects(
@@ -144,18 +161,8 @@ fn link_objects(
     rsp_path.append("/objs.rsp");
 
     var rsp_body: u8[>..] = [];
-    for i in obj_paths.len {
-        let p = clutch::path_ref_view(obj_paths[i], obj_arena);
-        if p.len == 0 { continue; }
-        format_rsp_path(p, tc.style, rsp_body);
-        rsp_body.push('\n');
-    }
-    for i in parsed_args.obj_inputs.len {
-        let p = clutch::path_ref_view(parsed_args.obj_inputs[i], parsed_args.path_arena);
-        if p.len == 0 { continue; }
-        format_rsp_path(p, tc.style, rsp_body);
-        rsp_body.push('\n');
-    }
+    append_rsp_inputs(obj_paths, obj_arena, tc.style, rsp_body);
+    append_rsp_inputs(parsed_args.obj_inputs[..], parsed_args.path_arena, tc.style, rsp_body);
     guard write_file(rsp_path[..], rsp_body[..]) else {
         err_out.append("cannot write response file: ");
         err_out.append(rsp_path[..]);
@@ -171,119 +178,73 @@ fn link_objects(
     }
 
     let out_p = clutch::path_ref_view(parsed_args.out_path, parsed_args.path_arena);
-    var at_objs: u8[>..] = [];
-    at_objs.push('@');
-    at_objs.append(rsp_path[..]);
 
     if tc.style == STYLE_MSVC {
         push_nul_arg(argv_nul, "/nologo");
-        if parsed_args.is_shared {
-            push_nul_arg(argv_nul, "/LD");
-        }
-        if parsed_args.debug_flag {
-            push_nul_arg(argv_nul, "/Zi");
-        }
-        if use_thin_lto {
-            push_nul_arg(argv_nul, "-flto=thin");
-            push_nul_arg(argv_nul, "-fuse-ld=lld");
-        }
-        append_sanitizer_link_flags(tc, active_sanitizers, argv_nul);
-        if out_p.len > 0 {
-            var fe: u8[>..] = [];
-            fe.append("/Fe:");
-            fe.append(out_p);
-            push_nul_arg(argv_nul, fe[..]);
-        }
+        if parsed_args.is_shared { push_nul_arg(argv_nul, "/LD"); }
+        if parsed_args.debug_flag { push_nul_arg(argv_nul, "/Zi"); }
+    } else if parsed_args.is_shared {
+        push_nul_arg(argv_nul, "-shared");
+    }
+    if use_thin_lto {
+        push_nul_arg(argv_nul, "-flto=thin");
+        push_nul_arg(argv_nul, "-fuse-ld=lld");
+    }
+    append_sanitizer_link_flags(tc, active_sanitizers, argv_nul);
+
+    if tc.style == STYLE_MSVC {
+        if out_p.len > 0 { push_prefixed_nul_arg(argv_nul, "/Fe:", out_p); }
         let fo_p = clutch::path_ref_view(parsed_args.fo_dir, parsed_args.path_arena);
-        if fo_p.len > 0 {
-            var fo: u8[>..] = [];
-            fo.append("/Fo:");
-            fo.append(fo_p);
-            push_nul_arg(argv_nul, fo[..]);
-        }
+        if fo_p.len > 0 { push_prefixed_nul_arg(argv_nul, "/Fo:", fo_p); }
         let pdb_p = clutch::path_ref_view(parsed_args.pdb_path, parsed_args.path_arena);
-        if pdb_p.len > 0 {
-            var fd: u8[>..] = [];
-            fd.append("/Fd:");
-            fd.append(pdb_p);
-            push_nul_arg(argv_nul, fd[..]);
-        }
-        push_nul_arg(argv_nul, at_objs[..]);
-        for i in parsed_args.rsp_inputs.len {
-            var at_r: u8[>..] = [];
-            at_r.push('@');
-            at_r.append(clutch::path_ref_view(parsed_args.rsp_inputs[i], parsed_args.path_arena));
-            push_nul_arg(argv_nul, at_r[..]);
-        }
-        for i in parsed_args.link_flags.len {
-            push_nul_arg(argv_nul, clutch::path_ref_view(parsed_args.link_flags[i], parsed_args.path_arena));
-        }
-        var ld_rem: const u8[:] = cfg.ld_flags[..];
-        while ld_rem.len > 0 {
-            let f, rest = clutch::take_next_line(ld_rem);
-            ld_rem = rest;
-            if f.len > 0 { push_nul_arg(argv_nul, f); }
-        }
+        if pdb_p.len > 0 { push_prefixed_nul_arg(argv_nul, "/Fd:", pdb_p); }
+        push_prefixed_nul_arg(argv_nul, "@", rsp_path[..]);
     } else {
-        if parsed_args.is_shared {
-            push_nul_arg(argv_nul, "-shared");
-        }
-        if use_thin_lto {
-            push_nul_arg(argv_nul, "-flto=thin");
-            push_nul_arg(argv_nul, "-fuse-ld=lld");
-        }
-        append_sanitizer_link_flags(tc, active_sanitizers, argv_nul);
-        push_nul_arg(argv_nul, at_objs[..]);
+        push_prefixed_nul_arg(argv_nul, "@", rsp_path[..]);
         if out_p.len > 0 {
             push_nul_arg(argv_nul, "-o");
             push_nul_arg(argv_nul, out_p);
         }
-        for i in parsed_args.rsp_inputs.len {
-            var at_r: u8[>..] = [];
-            at_r.push('@');
-            at_r.append(clutch::path_ref_view(parsed_args.rsp_inputs[i], parsed_args.path_arena));
-            push_nul_arg(argv_nul, at_r[..]);
+    }
+    for i in parsed_args.rsp_inputs.len {
+        push_prefixed_nul_arg(argv_nul, "@", clutch::path_ref_view(parsed_args.rsp_inputs[i], parsed_args.path_arena));
+    }
+    for i in parsed_args.link_flags.len {
+        let lf = clutch::path_ref_view(parsed_args.link_flags[i], parsed_args.path_arena);
+        if tc.style != STYLE_MSVC && tc.abi_key[..] == "mingw-clang" && lf.len > 11 &&
+            clutch::starts_with(lf, "-Wl,") && ascii_starts_with_ci(lf[4..], "/stack:") {
+            push_prefixed_nul_arg(argv_nul, "-Wl,--stack,", lf[11..]);
+        } else {
+            push_nul_arg(argv_nul, lf);
         }
-        for i in parsed_args.link_flags.len {
-            let lf = clutch::path_ref_view(parsed_args.link_flags[i], parsed_args.path_arena);
-            if tc.abi_key[..] == "mingw-clang" && lf.len > 11 && clutch::starts_with(lf, "-Wl,") &&
-                ascii_starts_with_ci(lf[4..], "/stack:") {
-                var gnu_stack: u8[>..] = [];
-                gnu_stack.append("-Wl,--stack,");
-                gnu_stack.append(lf[11..]);
-                push_nul_arg(argv_nul, gnu_stack[..]);
-            } else {
-                push_nul_arg(argv_nul, lf);
-            }
-        }
-        var ld_rem: const u8[:] = cfg.ld_flags[..];
-        while ld_rem.len > 0 {
-            let f, rest = clutch::take_next_line(ld_rem);
-            ld_rem = rest;
-            if f.len > 0 { push_nul_arg(argv_nul, f); }
-        }
+    }
+    var ld_rem: const u8[:] = cfg.ld_flags[..];
+    while ld_rem.len > 0 {
+        let f, rest = clutch::take_next_line(ld_rem);
+        ld_rem = rest;
+        if f.len > 0 { push_nul_arg(argv_nul, f); }
     }
 
     let t0 = clock_ns();
-    var cap: u8[>..] = [];
-    var rc = clutch_sys::exec_argv_capture(argv_nul[..], cap);
+    rsp_body.clear();
+    var rc = clutch_sys::exec_argv_capture(argv_nul[..], rsp_body);
     // Retry once on transient parallel package-build link races (when another `goose build`
     // is mid-swap on a shared `@link-*.rsp` package object).
     if rc != 0 && parsed_args.rsp_inputs.len > 0 &&
-        (clutch::index_of(cap[..], "undefined symbol") >= 0 ||
-            clutch::index_of(cap[..], "unknown file type") >= 0 ||
-            clutch::index_of(cap[..], "cannot open") >= 0 ||
-            clutch::index_of(cap[..], "Permission denied") >= 0) {
+        (clutch::index_of(rsp_body[..], "undefined symbol") >= 0 ||
+            clutch::index_of(rsp_body[..], "unknown file type") >= 0 ||
+            clutch::index_of(rsp_body[..], "cannot open") >= 0 ||
+            clutch::index_of(rsp_body[..], "Permission denied") >= 0) {
             sleep_ms(300);
-            cap.clear();
-            rc = clutch_sys::exec_argv_capture(argv_nul[..], cap);
+            rsp_body.clear();
+            rc = clutch_sys::exec_argv_capture(argv_nul[..], rsp_body);
         }
     link_ms_out = (clock_ns() - t0) / 1000000;
     if rc != 0 {
         err_out.append("link failed (exit ");
         clutch::append_i64(err_out, rc);
         err_out.append("):\n");
-        err_out.append(cap[..]);
+        err_out.append(rsp_body[..]);
         return false;
     }
     return true;

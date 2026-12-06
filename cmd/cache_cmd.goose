@@ -23,15 +23,35 @@ fn format_size_mb(bytes: i64, out: u8[>..]&) {
     out.append(" MB");
 }
 
+fn print_cache_help() {
+    write_stdout("Usage:\n  clutch cache <status|prune [--max-gb N] [--max-days D]|clear>\n\nInspect, prune, or clear clutch's shard object and DLL caches.\n\nSubcommands:\n  status       Show cache directory and disk usage (default)\n  prune        Evict old entries (--max-gb N, --max-days D)\n  clear        Remove all cached objects and DLL artifacts\n  -h, --help   Show this help message\n");
+}
+
+fn print_doctor_help() {
+    write_stdout("Usage:\n  clutch doctor\n\nInspect GOOSE_HOME, clutch.toml, Goose CLI, C toolchain, shims, CPUs, and RAM.\n\nOptions:\n  -h, --help   Show this help message\n");
+}
+
+fn cache_has_help(args: const u8[:][:]) -> bool {
+    for i in args.len {
+        if args[i] == "--" { return false; }
+        if args[i] == "--help" || args[i] == "-h" { return true; }
+    }
+    return false;
+}
+
 fn cmd_cache(args: const u8[:][:]) -> i32 {
-    var goose_home: u8[>..] = [];
-    default_goose_home(goose_home);
+    if cache_has_help(args) {
+        print_cache_help();
+        return 0;
+    }
+    var buf: u8[>..] = [];
+    default_goose_home(buf);
     var cfg = clutch::ClutchConfig { .. };
     let _ = clutch::load_config(".", cfg);
     clutch::apply_env_overrides(cfg);
 
     var cache_root: u8[>..] = [];
-    default_cache_root(goose_home[..], clutch::cfg_cache_dir(cfg), cache_root);
+    default_cache_root(buf[..], clutch::cfg_cache_dir(cfg), cache_root);
 
     let sub = if args.len > 0 { args[0] } else { "status" };
     if sub == "status" {
@@ -40,19 +60,19 @@ fn cmd_cache(args: const u8[:][:]) -> i32 {
         var dll_n: i64 = 0;
         var dll_b: i64 = 0;
         cache_stats(cache_root[..], obj_n, obj_b, dll_n, dll_b);
-        var msg: u8[>..] = [];
-        msg.append("cache root: ");
-        msg.append(cache_root[..]);
-        msg.append("\nobject shards: ");
-        clutch::append_i64(msg, obj_n);
-        msg.append(" (");
-        format_size_mb(obj_b, msg);
-        msg.append(")\nshared dll artifacts: ");
-        clutch::append_i64(msg, dll_n);
-        msg.append(" (");
-        format_size_mb(dll_b, msg);
-        msg.append(")\n");
-        write_stdout(msg[..]);
+        buf.clear();
+        buf.append("cache root: ");
+        buf.append(cache_root[..]);
+        buf.append("\nobject shards: ");
+        clutch::append_i64(buf, obj_n);
+        buf.append(" (");
+        format_size_mb(obj_b, buf);
+        buf.append(")\nshared dll artifacts: ");
+        clutch::append_i64(buf, dll_n);
+        buf.append(" (");
+        format_size_mb(dll_b, buf);
+        buf.append(")\n");
+        write_stdout(buf[..]);
         return 0;
     }
 
@@ -78,13 +98,13 @@ fn cmd_cache(args: const u8[:][:]) -> i32 {
         var removed: i64 = 0;
         var freed:   i64 = 0;
         cache_prune(cache_root[..], max_gb * 1024 * 1024 * 1024, max_days * 86400, removed, freed);
-        var msg: u8[>..] = [];
-        msg.append("pruned ");
-        clutch::append_i64(msg, removed);
-        msg.append(" file(s), freed ");
-        format_size_mb(freed, msg);
-        msg.push('\n');
-        write_stdout(msg[..]);
+        buf.clear();
+        buf.append("pruned ");
+        clutch::append_i64(buf, removed);
+        buf.append(" file(s), freed ");
+        format_size_mb(freed, buf);
+        buf.push('\n');
+        write_stdout(buf[..]);
         return 0;
     }
 
@@ -101,27 +121,7 @@ fn cmd_cache(args: const u8[:][:]) -> i32 {
     return 2;
 }
 
-fn cmd_doctor(args: const u8[:][:]) -> i32 {
-    let _ = args;
-    var goose_home: u8[>..] = [];
-    default_goose_home(goose_home);
-    var self_p: u8[>..] = [];
-    let _ = clutch_sys::self_exe(self_p);
-
-    var cfg = clutch::ClutchConfig { .. };
-    let found_cfg = clutch::load_config(".", cfg);
-    clutch::apply_env_overrides(cfg);
-
-    var msg: u8[>..] = [];
-    msg.append("clutch doctor\n");
-    msg.append("  self:        ");
-    msg.append(self_p[..]);
-    msg.append("\n  GOOSE_HOME:  ");
-    msg.append(goose_home[..]);
-    msg.append("\n  clutch.toml: ");
-    msg.append(if found_cfg { "loaded" } else { "none (defaults)" });
-    msg.push('\n');
-
+fn append_doctor_goose_version(msg: u8[>..]&) -> i32 {
     var goose_ver: u8[>..] = [];
     var gv_argv:   u8[>..] = [];
     push_nul_arg(gv_argv, "goose");
@@ -135,6 +135,32 @@ fn cmd_doctor(args: const u8[:][:]) -> i32 {
         msg.append("NOT FOUND on PATH");
     }
     msg.push('\n');
+    return g_rc;
+}
+
+fn cmd_doctor(args: const u8[:][:]) -> i32 {
+    if cache_has_help(args) {
+        print_doctor_help();
+        return 0;
+    }
+    var goose_home: u8[>..] = [];
+    default_goose_home(goose_home);
+    var self_p: u8[>..] = [];
+    let _ = clutch_sys::self_exe(self_p);
+
+    var cfg = clutch::ClutchConfig { .. };
+    let found_cfg = clutch::load_config(".", cfg);
+    clutch::apply_env_overrides(cfg);
+
+    var msg: u8[>..] = [];
+    msg.append("clutch doctor\n  self:        ");
+    msg.append(self_p[..]);
+    msg.append("\n  GOOSE_HOME:  ");
+    msg.append(goose_home[..]);
+    msg.append("\n  clutch.toml: ");
+    msg.append(if found_cfg { "loaded\n" } else { "none (defaults)\n" });
+
+    let g_rc = append_doctor_goose_version(msg);
 
     var tc = ResolvedToolchain { .. };
     var err: u8[>..] = [];

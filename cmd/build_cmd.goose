@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
-// Interception pipeline (`run_intercept`) and CLI build orchestrator (`cmd_build`).
+// Interception pipeline (`run_intercept`), `clutch build`, and `clutch run`.
 namespace clutch_cli;
 
 import std;
 import os;
 import core.bytes;
+import core.hash;
 import core.config;
 import core.path;
 import split.scanner;
@@ -41,34 +42,40 @@ root struct SessionManifest {
     extra_rules:  clutch::ProfileRule[>..]  = [],
 }
 
+fn append_kv_str(out: u8[>..]&, key: const u8[:], val: const u8[:]) {
+    out.append(key);
+    out.push('=');
+    out.append(val);
+    out.push('\n');
+}
+
+fn append_kv_i64(out: u8[>..]&, key: const u8[:], val: i64) {
+    out.append(key);
+    out.push('=');
+    clutch::append_i64(out, val);
+    out.push('\n');
+}
+
+fn append_json_i64(out: u8[>..]&, sep_key: const u8[:], val: i64) {
+    out.append(sep_key);
+    clutch::append_i64(out, val);
+}
+
 fn write_session_manifest(path: const u8[:], s: const SessionManifest&) -> bool {
     var out: u8[>..] = [];
-    out.append("req_cc=");
-    out.append(clutch::path_ref_view(s.req_cc, s.path_arena));
-    out.append("\nprofile=");
-    out.append(s.profile_name[..]);
-    out.append("\nc_opt=");
-    out.append(s.c_opt[..]);
-    out.append("\ncli_opt=");
-    out.append(s.cli_opt[..]);
-    out.append("\nlto=");
-    out.append(s.lto[..]);
-    out.append("\njobs=");
-    clutch::append_i64(out, s.jobs);
-    out.append("\nmax_shard_mb=");
-    clutch::append_i64(out, s.max_shard_mb);
-    out.append("\ncoalesce_kb=");
-    clutch::append_i64(out, s.coalesce_kb);
-    out.append("\ncache_root=");
-    out.append(clutch::path_ref_view(s.cache_root, s.path_arena));
-    out.append("\nreport_path=");
-    out.append(clutch::path_ref_view(s.report_path, s.path_arena));
-    out.append("\nkeep_shards=");
-    out.append(if s.keep_shards { "1\n" } else { "0\n" });
-    out.append("no_cache=");
-    out.append(if s.no_cache { "1\n" } else { "0\n" });
-    out.append("injected_g=");
-    out.append(if s.injected_g { "1\n" } else { "0\n" });
+    append_kv_str(out, "req_cc", clutch::path_ref_view(s.req_cc, s.path_arena));
+    append_kv_str(out, "profile", s.profile_name[..]);
+    append_kv_str(out, "c_opt", s.c_opt[..]);
+    append_kv_str(out, "cli_opt", s.cli_opt[..]);
+    append_kv_str(out, "lto", s.lto[..]);
+    append_kv_i64(out, "jobs", s.jobs);
+    append_kv_i64(out, "max_shard_mb", s.max_shard_mb);
+    append_kv_i64(out, "coalesce_kb", s.coalesce_kb);
+    append_kv_str(out, "cache_root", clutch::path_ref_view(s.cache_root, s.path_arena));
+    append_kv_str(out, "report_path", clutch::path_ref_view(s.report_path, s.path_arena));
+    append_kv_str(out, "keep_shards", if s.keep_shards { "1" } else { "0" });
+    append_kv_str(out, "no_cache", if s.no_cache { "1" } else { "0" });
+    append_kv_str(out, "injected_g", if s.injected_g { "1" } else { "0" });
     for &r in s.extra_rules {
         out.append("rule=");
         out.append(r.ns_glob[..]);
@@ -91,7 +98,7 @@ fn load_session_manifest(path: const u8[:], out: SessionManifest&) -> bool {
         let line, rest = clutch::take_next_line(rem);
         rem = rest;
         let eq = clutch::index_of_byte(line, '=');
-        if eq <= 0 { continue; }
+        if eq <= 0 || eq >= line.len { continue; }
         let k = line[..eq];
         let v = line[eq + 1..];
         if k == "req_cc" {
@@ -154,20 +161,14 @@ fn write_last_build_report(
     var out: u8[>..] = [];
     out.append("{\n  \"source_c\": \"");
     clutch::append_json_escaped(out, c_input_path);
-    out.append("\",\n  \"total_c_bytes\": ");
-    clutch::append_i64(out, total_c_bytes);
-    out.append(",\n  \"hits\": ");
-    clutch::append_i64(out, run_res.hits);
-    out.append(",\n  \"misses\": ");
-    clutch::append_i64(out, run_res.misses);
-    out.append(",\n  \"split_ms\": ");
-    clutch::append_i64(out, split_ms);
-    out.append(",\n  \"compile_wall_ms\": ");
-    clutch::append_i64(out, run_res.wall_ms);
-    out.append(",\n  \"link_ms\": ");
-    clutch::append_i64(out, link_ms);
-    out.append(",\n  \"peak_rss_kb\": ");
-    clutch::append_i64(out, run_res.peak_rss_kb);
+    out.push('"');
+    append_json_i64(out, ",\n  \"total_c_bytes\": ", total_c_bytes);
+    append_json_i64(out, ",\n  \"hits\": ", run_res.hits);
+    append_json_i64(out, ",\n  \"misses\": ", run_res.misses);
+    append_json_i64(out, ",\n  \"split_ms\": ", split_ms);
+    append_json_i64(out, ",\n  \"compile_wall_ms\": ", run_res.wall_ms);
+    append_json_i64(out, ",\n  \"link_ms\": ", link_ms);
+    append_json_i64(out, ",\n  \"peak_rss_kb\": ", run_res.peak_rss_kb);
     out.append(",\n  \"shards\": [\n");
     for i in run_res.metas.len {
         let m .= run_res.metas[i];
@@ -175,33 +176,21 @@ fn write_last_build_report(
         clutch::append_json_escaped(out, m.ns[..]);
         out.append("\",\"shard\":\"");
         clutch::append_json_escaped(out, m.shard[..]);
-        out.append("\",\"c_bytes\":");
-        clutch::append_i64(out, m.c_bytes);
-        out.append(",\"fn_count\":");
-        clutch::append_i64(out, m.fn_count);
-        out.append(",\"compile_ms\":");
-        clutch::append_i64(out, m.compile_ms);
-        out.append(",\"peak_rss_kb\":");
-        clutch::append_i64(out, m.peak_rss_kb);
-        out.append(",\"obj_bytes\":");
-        clutch::append_i64(out, m.obj_bytes);
-        out.append(",\"text_bytes\":");
-        clutch::append_i64(out, m.text_bytes);
-        out.append(",\"rodata_bytes\":");
-        clutch::append_i64(out, m.rodata_bytes);
-        out.append(",\"data_bytes\":");
-        clutch::append_i64(out, m.data_bytes);
-        out.append(",\"cache_hit\":");
-        out.append(if m.cache_hit { "true}" } else { "false}" });
+        out.push('"');
+        append_json_i64(out, ",\"c_bytes\":", m.c_bytes);
+        append_json_i64(out, ",\"fn_count\":", m.fn_count);
+        append_json_i64(out, ",\"compile_ms\":", m.compile_ms);
+        append_json_i64(out, ",\"peak_rss_kb\":", m.peak_rss_kb);
+        append_json_i64(out, ",\"obj_bytes\":", m.obj_bytes);
+        append_json_i64(out, ",\"text_bytes\":", m.text_bytes);
+        append_json_i64(out, ",\"rodata_bytes\":", m.rodata_bytes);
+        append_json_i64(out, ",\"data_bytes\":", m.data_bytes);
+        out.append(if m.cache_hit { ",\"cache_hit\":true}" } else { ",\"cache_hit\":false}" });
         if i + 1 < run_res.metas.len { out.push(','); }
         out.push('\n');
     }
     out.append("  ],\n  \"spec_families\": ");
-    if spec_fams_json.len > 0 {
-        out.append(spec_fams_json);
-    } else {
-        out.append("[]");
-    }
+    out.append(if spec_fams_json.len > 0 { spec_fams_json } else { "[]" });
     out.append("\n}\n");
     let _ = write_file_atomic(report_path, out[..]);
 }
@@ -236,6 +225,37 @@ fn files_bytes_equal(a: const u8[:], b: const u8[:]) -> bool {
     return ba[..] == bb[..];
 }
 
+fn make_tmp_obj_path(dst: const u8[:], ext: const u8[:], out: u8[>..]&) {
+    out.clear();
+    out.append(dst);
+    out.append(".clutch_tmp.");
+    clutch::append_i64(out, clutch_sys::pid());
+    out.append(ext);
+}
+
+fn finish_passthrough_obj(rc: i32, orig_obj_dst: const u8[:], tmp_obj_dst: const u8[:]) -> i32 {
+    if orig_obj_dst.len == 0 { return rc; }
+    if rc != 0 {
+        let _ = delete_file(tmp_obj_dst);
+        return rc;
+    }
+    if file_exists(orig_obj_dst) && files_bytes_equal(orig_obj_dst, tmp_obj_dst) {
+        let _ = delete_file(tmp_obj_dst);
+        return 0;
+    }
+    if !clutch_sys::atomic_rename(tmp_obj_dst, orig_obj_dst) {
+        // If another parallel process holds `orig_obj_dst` open and wrote the same bytes, keep it.
+        if file_exists(orig_obj_dst) && files_bytes_equal(orig_obj_dst, tmp_obj_dst) {
+            let _ = delete_file(tmp_obj_dst);
+            return 0;
+        }
+        let ok_cp = clutch_sys::copy_file(tmp_obj_dst, orig_obj_dst);
+        let _ = delete_file(tmp_obj_dst);
+        if !ok_cp { return 1; }
+    }
+    return 0;
+}
+
 fn exec_passthrough(
     tc:        const ResolvedToolchain&,
     cfg:       const clutch::ClutchConfig&,
@@ -245,16 +265,12 @@ fn exec_passthrough(
     is_comp:   bool,
 ) -> i32 {
     var argv_nul: u8[>..] = [];
-    let tool_p = if is_cxx {
-        let cx = clutch::path_ref_view(tc.cxx_path, tc.path_arena);
-        if cx.len > 0 { cx } else { clutch::path_ref_view(tc.cc_path, tc.path_arena) }
-    } else {
-        clutch::path_ref_view(tc.cc_path, tc.path_arena)
-    };
+    let cx = if is_cxx { clutch::path_ref_view(tc.cxx_path, tc.path_arena) } else { "" };
+    let tool_p = if cx.len > 0 { cx } else { clutch::path_ref_view(tc.cc_path, tc.path_arena) };
     push_nul_arg(argv_nul, tool_p);
     if !is_ver {
-        for i in tc.abi_flags.len {
-            push_nul_arg(argv_nul, clutch::path_ref_view(tc.abi_flags[i], tc.path_arena));
+        for &af in tc.abi_flags {
+            push_nul_arg(argv_nul, clutch::path_ref_view(af, tc.path_arena));
         }
         var pt_rem: const u8[:] = cfg.passthrough_flags[..];
         while pt_rem.len > 0 {
@@ -264,9 +280,8 @@ fn exec_passthrough(
         }
     }
 
-    // For `-c` / `/c` single-object passthrough (e.g. `goose` compiling shared package `.o` files),
-    // compile into a PID-unique sibling temp object and skip replacing when byte-identical,
-    // preventing parallel `goose build` processes from overwriting `.o` files while another linker reads them.
+    // For `-c` / `/c` single-object passthrough, compile to a PID-unique sibling temp object
+    // and skip replacing when byte-identical so parallel linkers never read a truncated `.o`.
     var orig_obj_dst: u8[>..] = [];
     var tmp_obj_dst:  u8[>..] = [];
 
@@ -287,10 +302,7 @@ fn exec_passthrough(
                 let dst = orig_args[oi + 1];
                 if dst.len > 0 && dst != "-" {
                     orig_obj_dst.append(dst);
-                    tmp_obj_dst.append(dst);
-                    tmp_obj_dst.append(".clutch_tmp.");
-                    clutch::append_i64(tmp_obj_dst, clutch_sys::pid());
-                    tmp_obj_dst.append(".o");
+                    make_tmp_obj_path(dst, ".o", tmp_obj_dst);
                     push_nul_arg(argv_nul, "-o");
                     push_nul_arg(argv_nul, tmp_obj_dst[..]);
                     oi += 2;
@@ -299,10 +311,7 @@ fn exec_passthrough(
             } else if tc.style == STYLE_CC && clutch::starts_with(a, "-o") && a.len > 2 {
                 let dst = a[2..];
                 orig_obj_dst.append(dst);
-                tmp_obj_dst.append(dst);
-                tmp_obj_dst.append(".clutch_tmp.");
-                clutch::append_i64(tmp_obj_dst, clutch_sys::pid());
-                tmp_obj_dst.append(".o");
+                make_tmp_obj_path(dst, ".o", tmp_obj_dst);
                 push_nul_arg(argv_nul, "-o");
                 push_nul_arg(argv_nul, tmp_obj_dst[..]);
                 oi++;
@@ -311,19 +320,15 @@ fn exec_passthrough(
                 (ascii_starts_with_ci(a, "/fo:") || ascii_starts_with_ci(a, "-fo:") ||
                     (ascii_starts_with_ci(a, "/fo") && a.len > 3)) {
                     let off: i64 = if a.len > 3 && a[3] == ':' { 4 } else { 3 };
-                    let dst = a[off..];
-                    if dst.len > 0 && ascii_ends_with_ci(dst, ".obj") {
-                        orig_obj_dst.append(dst);
-                        tmp_obj_dst.append(dst);
-                        tmp_obj_dst.append(".clutch_tmp.");
-                        clutch::append_i64(tmp_obj_dst, clutch_sys::pid());
-                        tmp_obj_dst.append(".obj");
-                        var fo: u8[>..] = [];
-                        fo.append("/Fo:");
-                        fo.append(tmp_obj_dst[..]);
-                        push_nul_arg(argv_nul, fo[..]);
-                        oi++;
-                        continue;
+                    if off <= a.len {
+                        let dst = a[off..];
+                        if dst.len > 0 && ascii_ends_with_ci(dst, ".obj") {
+                            orig_obj_dst.append(dst);
+                            make_tmp_obj_path(dst, ".obj", tmp_obj_dst);
+                            push_prefixed_nul_arg(argv_nul, "/Fo:", tmp_obj_dst[..]);
+                            oi++;
+                            continue;
+                        }
                     }
                 }
         }
@@ -331,73 +336,60 @@ fn exec_passthrough(
         oi++;
     }
     let rc = clutch_sys::exec_argv_passthrough(argv_nul[..]);
-    if orig_obj_dst.len == 0 {
-        return rc;
-    }
-    if rc != 0 {
-        let _ = delete_file(tmp_obj_dst[..]);
-        return rc;
-    }
-    if file_exists(orig_obj_dst[..]) && files_bytes_equal(orig_obj_dst[..], tmp_obj_dst[..]) {
-        let _ = delete_file(tmp_obj_dst[..]);
-        return 0;
-    }
-    if !clutch_sys::atomic_rename(tmp_obj_dst[..], orig_obj_dst[..]) {
-        // If another parallel process holds `orig_obj_dst` open and wrote the same bytes, keep it.
-        if file_exists(orig_obj_dst[..]) && files_bytes_equal(orig_obj_dst[..], tmp_obj_dst[..]) {
-            let _ = delete_file(tmp_obj_dst[..]);
-            return 0;
-        }
-        let ok_cp = clutch_sys::copy_file(tmp_obj_dst[..], orig_obj_dst[..]);
-        let _ = delete_file(tmp_obj_dst[..]);
-        if !ok_cp { return 1; }
-    }
-    return 0;
+    return finish_passthrough_obj(rc, orig_obj_dst[..], tmp_obj_dst[..]);
 }
 
-// Handles `--cc` interception mode (invoked by `goose build` or `GOOSE_CC=clutch`).
-fn run_intercept(argv0: const u8[:], cc_args: const u8[:][:]) -> i32 {
+fn cleanup_shards_if_needed(keep_shards: bool, shard_work_dir: const u8[:], common_rt_out: const u8[:]) {
+    if !keep_shards {
+        let _ = clutch_sys::remove_tree(shard_work_dir);
+        let _ = delete_file(common_rt_out);
+    }
+}
+
+// Returns -1 to continue with shard split+compile, or >=0 exit code for early exit/passthrough.
+fn setup_intercept_session(
+    argv0:          const u8[:],
+    cc_args:        const u8[:][:],
+    cfg:            clutch::ClutchConfig&,
+    tc:             ResolvedToolchain&,
+    parsed_args:    ParsedCCArgs&,
+    path_arena:     clutch::PathOverflowArena&,
+    cache_ref:      clutch::PathRef&,
+    report_ref:     clutch::PathRef&,
+    active_profile: u8[..64]&,
+) -> i32 {
     var goose_home: u8[>..] = [];
     default_goose_home(goose_home);
     var self_p: u8[>..] = [];
     let _ = clutch_sys::self_exe(self_p);
 
-    var cfg = clutch::ClutchConfig { .. };
     let _ = clutch::load_config(".", cfg);
     clutch::apply_env_overrides(cfg);
 
     var sess = SessionManifest { .. };
-    var sess_path: u8[>..] = [];
-    var has_sess = false;
-    if env("CLUTCH_SESSION", sess_path) && sess_path.len > 0 {
-        has_sess = load_session_manifest(sess_path[..], sess);
-    }
+    var buf: u8[>..] = [];
+    let has_sess = env("CLUTCH_SESSION", buf) && buf.len > 0 && load_session_manifest(buf[..], sess);
 
     var base0: u8[..128] = [];
     base_name_lower_no_exe(argv0, base0);
     let is_cxx_shim = base0[..] == "clang++" || base0[..] == "g++" || base0[..] == "c++";
     let default_style = if base0[..] == "cl" || base0[..] == "clang-cl" { STYLE_MSVC } else { STYLE_CC };
 
-    var req_cc: u8[>..] = [];
+    buf.clear();
     if has_sess && clutch::path_ref_len(sess.req_cc) > 0 {
-        req_cc.append(clutch::path_ref_view(sess.req_cc, sess.path_arena));
-    } else {
-        var env_cc: u8[>..] = [];
-        if env("CLUTCH_REAL_CC", env_cc) && env_cc.len > 0 {
-            req_cc.append(env_cc[..]);
+        buf.append(clutch::path_ref_view(sess.req_cc, sess.path_arena));
+    } else if !(env("CLUTCH_REAL_CC", buf) && buf.len > 0) {
+        buf.clear();
+        var inferred: u8[..48] = [];
+        if infer_abi_from_shim_exe(self_p[..], inferred) {
+            buf.append(inferred[..]);
         } else {
-            var inferred: u8[..48] = [];
-            if infer_abi_from_shim_exe(self_p[..], inferred) {
-                req_cc.append(inferred[..]);
-            } else {
-                req_cc.append(clutch::cfg_cc(cfg));
-            }
+            buf.append(clutch::cfg_cc(cfg));
         }
     }
 
-    var tc = ResolvedToolchain { .. };
     var tc_err: u8[>..] = [];
-    if !resolve_toolchain(req_cc[..], goose_home[..], self_p[..], tc, tc_err) {
+    if !resolve_toolchain(buf[..], goose_home[..], self_p[..], tc, tc_err) {
         write_stderr("clutch: ");
         write_stderr(tc_err[..]);
         write_stderr("\n");
@@ -405,69 +397,73 @@ fn run_intercept(argv0: const u8[:], cc_args: const u8[:][:]) -> i32 {
     }
     let _ = ensure_msvc_env_if_needed(tc, goose_home[..]);
 
-    var parsed_args = ParsedCCArgs { .. };
     parse_cc_argv(cc_args, if tc.style == STYLE_MSVC { STYLE_MSVC } else { default_style }, parsed_args);
-
-    if is_cxx_shim || is_passthrough_invocation(parsed_args) {
+    if is_cxx_shim || is_passthrough_invocation(parsed_args) || parsed_args.c_inputs.len == 0 {
         return exec_passthrough(tc, cfg, is_cxx_shim, cc_args, parsed_args.is_version_probe, parsed_args.compile_only);
     }
 
-    // Apply session overrides on top of clutch.toml + env.
-    var active_profile: u8[..64] = [];
     clutch::set_bounded(active_profile, cfg.default_profile[..]);
     if has_sess {
-        if sess.profile_name.len > 0 { clutch::set_bounded(active_profile, sess.profile_name[..]); }
-        if sess.c_opt.len > 0 { clutch::set_bounded(cfg.opt_override, sess.c_opt[..]); }
-        if sess.lto.len > 0 { clutch::set_bounded(cfg.lto, sess.lto[..]); }
-        if sess.jobs > 0 { cfg.jobs = sess.jobs; }
-        if sess.max_shard_mb > 0 { cfg.max_shard_mb = sess.max_shard_mb; }
-        if sess.keep_shards { cfg.keep_shards = true; }
-        if sess.injected_g {
-            // `-g` was injected solely so goose emitted `#line` directives for profiled debug shards.
-            // Keep non-debugged shards at release/CLI opt without `-DGS_DEBUG=1 -g`.
-            parsed_args.debug_flag = false;
-            parsed_args.opt_level.clear();
-            if sess.cli_opt.len > 0 {
-                clutch::set_bounded(parsed_args.opt_level, sess.cli_opt[..]);
-            }
-        }
-        if sess.extra_rules.len > 0 {
-            if active_profile.len == 0 {
-                clutch::set_bounded(active_profile, "__cli__");
-            }
-            for i in sess.extra_rules.len {
-                var r = sess.extra_rules[i];
-                clutch::set_bounded(r.profile, active_profile[..]);
-                cfg.rules.push(r);
-            }
-        }
-    }
-
-    var cache_root: u8[>..] = [];
-    if has_sess && sess.coalesce_kb >= 0 {
-        cfg.coalesce_kb = sess.coalesce_kb;
+        apply_session_overrides(cfg, sess, parsed_args, active_profile);
+        if sess.coalesce_kb >= 0 { cfg.coalesce_kb = sess.coalesce_kb; }
     }
     if !(has_sess && sess.no_cache) {
         if has_sess && clutch::path_ref_len(sess.cache_root) > 0 {
-            cache_root.append(clutch::path_ref_view(sess.cache_root, sess.path_arena));
+            let _ = clutch::path_ref_copy(cache_ref, path_arena, sess.cache_root, sess.path_arena);
         } else {
-            default_cache_root(goose_home[..], clutch::cfg_cache_dir(cfg), cache_root);
+            default_cache_root(goose_home[..], clutch::cfg_cache_dir(cfg), buf);
+            let _ = clutch::path_ref_set(cache_ref, path_arena, buf[..]);
         }
     }
+    let rep_s: const u8[:] = if has_sess && clutch::path_ref_len(sess.report_path) > 0 {
+        clutch::path_ref_view(sess.report_path, sess.path_arena)
+    } else {
+        ".clutch-last-build.json"
+    };
+    let _ = clutch::path_ref_set(report_ref, path_arena, rep_s);
+    return -1;
+}
 
-    let c_in_path = clutch::path_ref_view(parsed_args.c_inputs[0], parsed_args.path_arena);
-    var build_dir: u8[>..] = [];
-    dir_of_path(c_in_path, build_dir);
-    if build_dir.len == 0 { build_dir.append("."); }
-
-    var shard_work_dir: u8[>..] = [];
-    shard_work_dir.append(build_dir[..]);
-    shard_work_dir.append("/clutch_shards");
-    if !clutch_sys::mkdir_p(shard_work_dir[..]) {
-        write_stderr("clutch: cannot create shard work directory\n");
-        return 1;
+fn apply_session_overrides(
+    cfg:            clutch::ClutchConfig&,
+    sess:           const SessionManifest&,
+    parsed_args:    ParsedCCArgs&,
+    active_profile: u8[..64]&,
+) {
+    if sess.profile_name.len > 0 { clutch::set_bounded(active_profile, sess.profile_name[..]); }
+    if sess.c_opt.len > 0 { clutch::set_bounded(cfg.opt_override, sess.c_opt[..]); }
+    if sess.lto.len > 0 { clutch::set_bounded(cfg.lto, sess.lto[..]); }
+    if sess.jobs > 0 { cfg.jobs = sess.jobs; }
+    if sess.max_shard_mb > 0 { cfg.max_shard_mb = sess.max_shard_mb; }
+    if sess.keep_shards { cfg.keep_shards = true; }
+    if sess.injected_g {
+        parsed_args.debug_flag = false;
+        parsed_args.opt_level.clear();
     }
+    if sess.cli_opt.len > 0 && sess.c_opt.len == 0 && cfg.opt_override.len == 0 {
+        clutch::set_bounded(parsed_args.opt_level, sess.cli_opt[..]);
+    }
+    if sess.extra_rules.len > 0 {
+        if active_profile.len == 0 { clutch::set_bounded(active_profile, "__cli__"); }
+        for &sr in sess.extra_rules {
+            var r = sr;
+            clutch::set_bounded(r.profile, active_profile[..]);
+            cfg.rules.push(r);
+        }
+    }
+}
 
+// Returns 0 on success, 1 on fatal error, 2 to fall back to passthrough.
+fn intercept_split_stage(
+    c_in_path:      const u8[:],
+    shard_work_dir: const u8[:],
+    common_rt_out:  const u8[:],
+    cfg:            const clutch::ClutchConfig&,
+    active_profile: const u8[:],
+    emit_res:       clutch::EmitResult&,
+    total_c_bytes:  i64&,
+    split_ms:       i64&,
+) -> i32 {
     let t_split0 = clock_ns();
     var src: u8[>..] = [];
     if !read_file(c_in_path, src) {
@@ -479,40 +475,33 @@ fn run_intercept(argv0: const u8[:], cc_args: const u8[:][:]) -> i32 {
 
     var parsed_c = clutch::ParsedC { .. };
     if !clutch::parse_goose_c(src[..], parsed_c) {
-        // Fallback safely to passthrough if C layout wasn't recognized.
-        return exec_passthrough(tc, cfg, false, cc_args, false, parsed_args.compile_only);
+        return 2;
     }
 
     var canon = clutch::CanonTable { .. };
     clutch::build_canon_table(src[..], parsed_c, canon);
-
     var tg = clutch::TypeGraph { .. };
     clutch::build_type_graph(src[..], parsed_c, tg);
 
     var layout_path: u8[>..] = [];
-    layout_path.append(build_dir[..]);
+    dir_of_path(c_in_path, layout_path);
+    if layout_path.len == 0 { layout_path.append("."); }
     layout_path.append("/.clutch-layout.json");
-    var prev_layout: u8[>..] = [];
+    var layout_buf: u8[>..] = [];
     if file_exists(layout_path[..]) {
-        let _ = read_file(layout_path[..], prev_layout);
+        let _ = read_file(layout_path[..], layout_buf);
     }
 
     var plan = clutch::PartitionPlan { .. };
-    clutch::build_partition_plan(src[..], parsed_c, cfg, active_profile[..], prev_layout[..], plan);
+    clutch::build_partition_plan(src[..], parsed_c, cfg, active_profile, layout_buf[..], plan);
+    layout_buf.clear();
+    clutch::serialize_layout_json(plan, layout_buf);
+    let _ = write_file_atomic(layout_path[..], layout_buf[..]);
 
-    var new_layout: u8[>..] = [];
-    clutch::serialize_layout_json(plan, new_layout);
-    let _ = write_file_atomic(layout_path[..], new_layout[..]);
-
-    var common_rt_out: u8[>..] = [];
-    common_rt_out.append(build_dir[..]);
-    common_rt_out.append("/clutch_common_rt.h");
-
-    var emit_res = clutch::EmitResult { .. };
     let emit_opts = clutch::EmitOptions {
-        out_dir:               shard_work_dir[..],
+        out_dir:               shard_work_dir,
         header_include_rel:    "clutch_common_rt.h",
-        common_rt_out_path:    common_rt_out[..],
+        common_rt_out_path:    common_rt_out,
         max_consts_shard_mb:   cfg.max_shard_mb,
         emit_files:            true,
         inject_shared_exports: false,
@@ -522,73 +511,130 @@ fn run_intercept(argv0: const u8[:], cc_args: const u8[:][:]) -> i32 {
         write_stderr("clutch: failed to emit split C shards\n");
         return 1;
     }
-    let total_c_bytes = src.len;
-    // Free monolithic C buffer pages back to OS before spawning compiler workers!
+    total_c_bytes = src.len;
     src.clear();
     let _ = trim_memory();
-    let split_ms = (clock_ns() - t_split0) / 1000000;
+    split_ms = (clock_ns() - t_split0) / 1000000;
+    return 0;
+}
 
+fn intercept_compile_and_link(
+    emit_res:       const clutch::EmitResult&,
+    tc:             const ResolvedToolchain&,
+    cfg:            const clutch::ClutchConfig&,
+    parsed_args:    const ParsedCCArgs&,
+    active_profile: const u8[:],
+    cache_root:     const u8[:],
+    shard_work_dir: const u8[:],
+    common_rt_out:  const u8[:],
+    c_in_path:      const u8[:],
+    total_c_bytes:  i64,
+    split_ms:       i64,
+    report_path:    const u8[:],
+) -> i32 {
     var comp_res = CompileRunResult { .. };
-    var comp_err: u8[>..] = [];
+    var scratch: u8[>..] = [];
     if !compile_shards_parallel(
-        emit_res, tc, cfg, parsed_args, active_profile[..],
-        cache_root[..], shard_work_dir[..], comp_res, comp_err,
+        emit_res, tc, cfg, parsed_args, active_profile,
+        cache_root, shard_work_dir, comp_res, scratch,
     ) {
-        write_stderr(comp_err[..]);
-        if !cfg.keep_shards {
-            let _ = clutch_sys::remove_tree(shard_work_dir[..]);
-            let _ = delete_file(common_rt_out[..]);
-        }
+        write_stderr(scratch[..]);
+        cleanup_shards_if_needed(cfg.keep_shards, shard_work_dir, common_rt_out);
         return 1;
     }
 
-    var link_ms:  i64     = 0;
-    var link_err: u8[>..] = [];
+    var link_ms: i64 = 0;
+    scratch.clear();
     if !link_objects(
         tc, cfg, parsed_args, comp_res.obj_paths[..], comp_res.path_arena,
-        comp_res.active_sanitizers[..], shard_work_dir[..], link_ms, link_err,
+        comp_res.active_sanitizers[..], shard_work_dir, link_ms, scratch,
     ) {
-        write_stderr(link_err[..]);
-        if !cfg.keep_shards {
-            let _ = clutch_sys::remove_tree(shard_work_dir[..]);
-            let _ = delete_file(common_rt_out[..]);
-        }
+        write_stderr(scratch[..]);
+        cleanup_shards_if_needed(cfg.keep_shards, shard_work_dir, common_rt_out);
         return 1;
     }
 
-    var report_p: u8[>..] = [];
-    if has_sess && clutch::path_ref_len(sess.report_path) > 0 {
-        report_p.append(clutch::path_ref_view(sess.report_path, sess.path_arena));
-    } else {
-        report_p.append(".clutch-last-build.json");
-    }
     write_last_build_report(
-        report_p[..], c_in_path, total_c_bytes, comp_res,
+        report_path, c_in_path, total_c_bytes, comp_res,
         link_ms, split_ms, emit_res.spec_families_json[..],
     );
+    cleanup_shards_if_needed(cfg.keep_shards, shard_work_dir, common_rt_out);
 
-    if !cfg.keep_shards {
-        let _ = clutch_sys::remove_tree(shard_work_dir[..]);
-        let _ = delete_file(common_rt_out[..]);
+    scratch.clear();
+    scratch.append("clutch: ");
+    clutch::append_i64(scratch, comp_res.hits);
+    scratch.push('/');
+    clutch::append_i64(scratch, comp_res.hits + comp_res.misses);
+    scratch.append(" cache hits | split ");
+    clutch::append_i64(scratch, split_ms);
+    scratch.append("ms | cc ");
+    clutch::append_i64(scratch, comp_res.wall_ms);
+    scratch.append("ms | link ");
+    clutch::append_i64(scratch, link_ms);
+    scratch.append("ms | peak RSS ");
+    clutch::append_i64(scratch, comp_res.peak_rss_kb / 1024);
+    scratch.append(" MB\n");
+    write_stderr(scratch[..]);
+    return 0;
+}
+
+// Handles `--cc` interception mode (invoked by `goose build` or `GOOSE_CC=clutch`).
+fn run_intercept(argv0: const u8[:], cc_args: const u8[:][:]) -> i32 {
+    var cfg = clutch::ClutchConfig { .. };
+    var tc = ResolvedToolchain { .. };
+    var parsed_args = ParsedCCArgs { .. };
+    var path_arena = clutch::PathOverflowArena { .. };
+    var cache_ref = clutch::PathRef { .. };
+    var report_ref = clutch::PathRef { .. };
+    var active_profile: u8[..64] = [];
+
+    let early_rc = setup_intercept_session(
+        argv0, cc_args, cfg, tc, parsed_args,
+        path_arena, cache_ref, report_ref, active_profile,
+    );
+    if early_rc >= 0 { return early_rc; }
+
+    guard parsed_args.c_inputs.len > 0 else { return 1; }
+    let c_in_path = clutch::path_ref_view(parsed_args.c_inputs[0], parsed_args.path_arena);
+
+    var shard_work_ref = clutch::PathRef { .. };
+    var common_rt_ref = clutch::PathRef { .. };
+    {
+        var tmp_p: u8[>..] = [];
+        dir_of_path(c_in_path, tmp_p);
+        if tmp_p.len == 0 { tmp_p.append("."); }
+        let bd_len = tmp_p.len;
+        tmp_p.append("/clutch_common_rt.h");
+        let _ = clutch::path_ref_set(common_rt_ref, path_arena, tmp_p[..]);
+        while tmp_p.len > bd_len { tmp_p.pop(); }
+        tmp_p.append("/clutch_shards");
+        let _ = clutch::path_ref_set(shard_work_ref, path_arena, tmp_p[..]);
+    }
+    let shard_work_dir = clutch::path_ref_view(shard_work_ref, path_arena);
+    let common_rt_out = clutch::path_ref_view(common_rt_ref, path_arena);
+    if !clutch_sys::mkdir_p(shard_work_dir) {
+        write_stderr("clutch: cannot create shard work directory\n");
+        return 1;
     }
 
-    // Concise one-line summary on stderr.
-    var sum: u8[>..] = [];
-    sum.append("clutch: ");
-    clutch::append_i64(sum, comp_res.hits);
-    sum.push('/');
-    clutch::append_i64(sum, comp_res.hits + comp_res.misses);
-    sum.append(" cache hits | split ");
-    clutch::append_i64(sum, split_ms);
-    sum.append("ms | cc ");
-    clutch::append_i64(sum, comp_res.wall_ms);
-    sum.append("ms | link ");
-    clutch::append_i64(sum, link_ms);
-    sum.append("ms | peak RSS ");
-    clutch::append_i64(sum, comp_res.peak_rss_kb / 1024);
-    sum.append(" MB\n");
-    write_stderr(sum[..]);
-    return 0;
+    var emit_res = clutch::EmitResult { .. };
+    var total_c_bytes: i64 = 0;
+    var split_ms:      i64 = 0;
+    let split_rc = intercept_split_stage(
+        c_in_path, shard_work_dir, common_rt_out,
+        cfg, active_profile[..], emit_res, total_c_bytes, split_ms,
+    );
+    if split_rc == 2 {
+        return exec_passthrough(tc, cfg, false, cc_args, false, parsed_args.compile_only);
+    }
+    if split_rc != 0 { return split_rc; }
+
+    return intercept_compile_and_link(
+        emit_res, tc, cfg, parsed_args, active_profile[..],
+        clutch::path_ref_view(cache_ref, path_arena),
+        shard_work_dir, common_rt_out, c_in_path, total_c_bytes, split_ms,
+        clutch::path_ref_view(report_ref, path_arena),
+    );
 }
 
 fn profile_needs_debug_or_standalone(
@@ -612,16 +658,110 @@ fn profile_needs_debug_or_standalone(
     }
 }
 
-fn cmd_build(args: const u8[:][:]) -> i32 {
-    var goose_home: u8[>..] = [];
-    default_goose_home(goose_home);
-    var self_p: u8[>..] = [];
-    let _ = clutch_sys::self_exe(self_p);
+fn has_help_flag_before_dd(args: const u8[:][:]) -> bool {
+    for i in args.len {
+        let a = args[i];
+        if a == "--" { return false; }
+        if a == "--help" || a == "-h" { return true; }
+    }
+    return false;
+}
 
+fn print_build_help() {
+    write_stdout("Usage:\n  clutch build [clutch-opts] <file.goose> [goose-build-opts...]\n\nBuild a Goose program using clutch's shard splitter and object cache.\n\nClutch options:\n  --cc <cc>                Compiler/ABI (auto, gcc, clang, clang-cl, cl, or path)\n  --profile <name>         Profile from clutch.toml\n  --c-opt <O0..O3|Os|Oz>   Override C optimization level for all shards\n  --opt <glob>=<opt>       Per-namespace optimization rule\n  --debug-ns <glob>        Enable -O0 -g for matching namespaces\n  --san <glob>=<sans>      Enable sanitizers for matching namespaces\n  --lto <none|thin>        Link-time optimization mode\n  -j, --jobs <N>           Parallel C compiler jobs\n  --max-shard-mb <N>       Maximum C shard size in MB\n  --coalesce-kb <N>        Coalesce tiny shards below N KB (0 disables)\n  --no-cache               Disable object shard cache\n  --keep-shards            Keep intermediate clutch_shards/ directory\n  --no-dll                 Skip [[dll]] pre-build step\n  --dll-debug              Build [[dll]] targets with debug info\n  --report <path>          Write build report JSON to <path>\n  -h, --help               Show this help message\n");
+}
+
+fn print_run_help() {
+    write_stdout("Usage:\n  clutch run [clutch-opts] <file.goose> [goose-build-opts...] [-- <prog-args...>]\n\nBuild a Goose program into GOOSE_HOME/clutch/run/ and execute it.\nArguments before `--` go to the build; arguments after `--` are passed to the binary.\n\nOptions:\n  Accepts all `clutch build` options (--cc, --profile, -O*, --c-opt, --opt,\n  --debug-ns, --san, -j, --lto, --no-cache, --no-dll, --dll-debug, etc.)\n  -h, --help               Show this help message\n");
+}
+
+fn push_kv_profile_rule(rules: clutch::ProfileRule[>..]&, kv: const u8[:], is_san: bool) {
+    let eq = clutch::index_of_byte(kv, '=');
+    guard eq > 0 && eq < kv.len else { return; }
+    var r = clutch::ProfileRule { .. };
+    clutch::set_bounded(r.ns_glob, kv[..eq]);
+    let val = kv[eq + 1..];
+    if is_san {
+        clutch::set_bounded(r.sanitizers, val);
+    } else {
+        clutch::set_bounded(r.opt, val);
+    }
+    rules.push(r);
+}
+
+fn exec_build_goose_session(
+    goose_home:       const u8[:],
+    shim_cc_path:     const u8[:],
+    sess:             const SessionManifest&,
+    goose_args:       const clutch::PathRef[:],
+    goose_args_arena: const clutch::PathOverflowArena&,
+    needs_san:        bool,
+    needs_debug:      bool,
+    has_standalone:   bool,
+    has_g_or_debug:   bool,
+    forced_out_path:  const u8[:],
+) -> i32 {
+    var sess_file: u8[>..] = [];
+    sess_file.append(goose_home);
+    sess_file.append("/clutch/sessions");
+    let _ = clutch_sys::mkdir_p(sess_file[..]);
+    sess_file.append("/sess-");
+    clutch::append_i64(sess_file, clutch_sys::pid());
+    sess_file.push('-');
+    clutch::append_u64(sess_file, clock_ns() as u64);
+    sess_file.append(".cfg");
+    if !write_session_manifest(sess_file[..], sess) {
+        write_stderr("clutch build: failed to write session manifest\n");
+        return 1;
+    }
+
+    var saved_intercept: u8[>..] = [];
+    var saved_session:   u8[>..] = [];
+    let had_intercept = env("CLUTCH_INTERCEPT", saved_intercept);
+    let had_session = env("CLUTCH_SESSION", saved_session);
+
+    let _ = clutch_sys::setenv("CLUTCH_INTERCEPT", "1");
+    let _ = clutch_sys::setenv("CLUTCH_SESSION", sess_file[..]);
+
+    var g_argv: u8[>..] = [];
+    push_nul_arg(g_argv, "goose");
+    push_nul_arg(g_argv, "build");
+    push_nul_arg(g_argv, "--cc");
+    push_nul_arg(g_argv, shim_cc_path);
+    if (needs_san || sess.lto[..] == "thin") && !has_standalone {
+        push_nul_arg(g_argv, "--standalone");
+    }
+    if needs_debug && !has_g_or_debug {
+        push_nul_arg(g_argv, "-g");
+    }
+    if forced_out_path.len > 0 {
+        push_nul_arg(g_argv, "-o");
+        push_nul_arg(g_argv, forced_out_path);
+    }
+    for &ga in goose_args {
+        push_nul_arg(g_argv, clutch::path_ref_view(ga, goose_args_arena));
+    }
+
+    let rc = clutch_sys::exec_argv_passthrough(g_argv[..]);
+    let _ = delete_file(sess_file[..]);
+    let _ = clutch_sys::setenv("CLUTCH_INTERCEPT", if had_intercept { saved_intercept[..] } else { "" });
+    let _ = clutch_sys::setenv("CLUTCH_SESSION", if had_session { saved_session[..] } else { "" });
+    return rc;
+}
+
+fn cmd_build(args: const u8[:][:]) -> i32 {
+    if has_help_flag_before_dd(args) {
+        print_build_help();
+        return 0;
+    }
+    return cmd_build_impl(args, "");
+}
+
+fn cmd_build_impl(args: const u8[:][:], forced_out_path: const u8[:]) -> i32 {
     var sess = SessionManifest { .. };
     var goose_args_arena = clutch::PathOverflowArena { .. };
-    var goose_args:  clutch::PathRef[>..] = [];
-    var source_file: u8[>..]              = [];
+    var goose_args: clutch::PathRef[>..] = [];
+    var src_idx:    i64                  = -1;
     var no_dll = false;
     var dll_debug = false;
     var has_standalone = false;
@@ -634,131 +774,77 @@ fn cmd_build(args: const u8[:][:]) -> i32 {
         if after_dd {
             push_arg_ref(goose_args, goose_args_arena, a);
             i++;
-            continue;
-        }
-        if a == "--" {
+        } else if a == "--" {
             after_dd = true;
             i++;
-            continue;
-        }
-        if a == "--profile" && i + 1 < args.len {
+        } else if a == "--profile" && i + 1 < args.len {
             clutch::set_bounded(sess.profile_name, args[i + 1]);
             i += 2;
-            continue;
-        }
-        if a == "--c-opt" && i + 1 < args.len {
+        } else if a == "--c-opt" && i + 1 < args.len {
             clutch::set_bounded(sess.c_opt, args[i + 1]);
             i += 2;
-            continue;
-        }
-        if a == "--lto" && i + 1 < args.len {
+        } else if a == "--lto" && i + 1 < args.len {
             clutch::set_bounded(sess.lto, args[i + 1]);
             i += 2;
-            continue;
-        }
-        if clutch::starts_with(a, "--lto=") {
+        } else if a.len >= 6 && clutch::starts_with(a, "--lto=") {
             clutch::set_bounded(sess.lto, a[6..]);
             i++;
-            continue;
-        }
-        if (a == "-j" || a == "--jobs") && i + 1 < args.len {
+        } else if (a == "-j" || a == "--jobs") && i + 1 < args.len {
             let n, ok = clutch::parse_i64(args[i + 1]);
             if ok && n > 0 { sess.jobs = n; }
             i += 2;
-            continue;
-        }
-        if a == "--max-shard-mb" && i + 1 < args.len {
+        } else if a == "--max-shard-mb" && i + 1 < args.len {
             let n, ok = clutch::parse_i64(args[i + 1]);
             if ok && n > 0 { sess.max_shard_mb = n; }
             i += 2;
-            continue;
-        }
-        if a == "--coalesce-kb" && i + 1 < args.len {
+        } else if a == "--coalesce-kb" && i + 1 < args.len {
             let n, ok = clutch::parse_i64(args[i + 1]);
             if ok && n >= 0 { sess.coalesce_kb = n; }
             i += 2;
-            continue;
-        }
-        if a == "--no-cache" {
+        } else if a == "--no-cache" {
             sess.no_cache = true;
             i++;
-            continue;
-        }
-        if a == "--keep-shards" {
+        } else if a == "--keep-shards" {
             sess.keep_shards = true;
             i++;
-            continue;
-        }
-        if a == "--no-dll" {
+        } else if a == "--no-dll" {
             no_dll = true;
             i++;
-            continue;
-        }
-        if a == "--dll-debug" {
+        } else if a == "--dll-debug" {
             dll_debug = true;
             i++;
-            continue;
-        }
-        if a == "--cc" && i + 1 < args.len {
+        } else if a == "--cc" && i + 1 < args.len {
             let _ = clutch::path_ref_set(sess.req_cc, sess.path_arena, args[i + 1]);
             i += 2;
-            continue;
-        }
-        if a == "--opt" && i + 1 < args.len {
-            let kv = args[i + 1];
-            let eq = clutch::index_of_byte(kv, '=');
-            if eq > 0 {
-                var r = clutch::ProfileRule { .. };
-                clutch::set_bounded(r.ns_glob, kv[..eq]);
-                clutch::set_bounded(r.opt, kv[eq + 1..]);
-                sess.extra_rules.push(r);
-            }
+        } else if a == "--opt" && i + 1 < args.len {
+            push_kv_profile_rule(sess.extra_rules, args[i + 1], false);
             i += 2;
-            continue;
-        }
-        if a == "--debug-ns" && i + 1 < args.len {
+        } else if a == "--debug-ns" && i + 1 < args.len {
             var r = clutch::ProfileRule { has_debug: true, debug: true, .. };
             clutch::set_bounded(r.ns_glob, args[i + 1]);
             clutch::set_bounded(r.opt, "O0");
             sess.extra_rules.push(r);
             i += 2;
-            continue;
-        }
-        if a == "--san" && i + 1 < args.len {
-            let kv = args[i + 1];
-            let eq = clutch::index_of_byte(kv, '=');
-            if eq > 0 {
-                var r = clutch::ProfileRule { .. };
-                clutch::set_bounded(r.ns_glob, kv[..eq]);
-                clutch::set_bounded(r.sanitizers, kv[eq + 1..]);
-                sess.extra_rules.push(r);
-            }
+        } else if a == "--san" && i + 1 < args.len {
+            push_kv_profile_rule(sess.extra_rules, args[i + 1], true);
             i += 2;
-            continue;
-        }
-        if a == "--report" && i + 1 < args.len {
+        } else if a == "--report" && i + 1 < args.len {
             let _ = clutch::path_ref_set(sess.report_path, sess.path_arena, args[i + 1]);
             i += 2;
-            continue;
+        } else {
+            if a == "--standalone" || a == "--shared" { has_standalone = true; }
+            if a == "-g" || a == "--debug" || a == "--debug-info" { has_g_or_debug = true; }
+            if a == "/Od" {
+                clutch::set_bounded(sess.cli_opt, "O0");
+            } else if a.len >= 2 && (a == "-O0" || a == "-O1" || a == "-O2" || a == "-O3" || a == "-Os" || a == "-Oz" || a == "-Og" || a == "/O1" || a == "/O2") {
+                clutch::set_bounded(sess.cli_opt, a[1..]);
+            }
+            if !clutch::starts_with(a, "-") && clutch::ends_with(a, ".goose") && src_idx < 0 {
+                src_idx = i;
+            }
+            push_arg_ref(goose_args, goose_args_arena, a);
+            i++;
         }
-        if a == "--standalone" || a == "--shared" {
-            has_standalone = true;
-        }
-        if a == "-g" || a == "--debug" || a == "--debug-info" {
-            has_g_or_debug = true;
-        }
-        if a == "-O0" || a == "-O1" || a == "-O2" || a == "-O3" || a == "-Os" || a == "-Oz" || a == "-Og" {
-            clutch::set_bounded(sess.cli_opt, a[1..]);
-        } else if a == "/Od" {
-            clutch::set_bounded(sess.cli_opt, "O0");
-        } else if a == "/O1" || a == "/O2" {
-            clutch::set_bounded(sess.cli_opt, a[1..]);
-        }
-        if !clutch::starts_with(a, "-") && clutch::ends_with(a, ".goose") && source_file.len == 0 {
-            source_file.append(a);
-        }
-        push_arg_ref(goose_args, goose_args_arena, a);
-        i++;
     }
 
     if goose_args.len == 0 {
@@ -766,35 +852,37 @@ fn cmd_build(args: const u8[:][:]) -> i32 {
         return 2;
     }
 
-    var start_dir: u8[>..] = [];
-    if source_file.len > 0 {
-        dir_of_path(source_file[..], start_dir);
+    var buf: u8[>..] = [];
+    if src_idx >= 0 && src_idx < args.len {
+        dir_of_path(args[src_idx], buf);
     }
-    if start_dir.len == 0 { start_dir.append("."); }
+    if buf.len == 0 { buf.append("."); }
 
     var cfg = clutch::ClutchConfig { .. };
-    let _ = clutch::load_config(start_dir[..], cfg);
+    let _ = clutch::load_config(buf[..], cfg);
     clutch::apply_env_overrides(cfg);
 
-    if sess.profile_name.len == 0 {
-        clutch::set_bounded(sess.profile_name, cfg.default_profile[..]);
-    }
-    if sess.lto.len == 0 {
-        clutch::set_bounded(sess.lto, cfg.lto[..]);
-    }
+    if sess.profile_name.len == 0 { clutch::set_bounded(sess.profile_name, cfg.default_profile[..]); }
+    if sess.lto.len == 0 { clutch::set_bounded(sess.lto, cfg.lto[..]); }
 
-    var req_cc: u8[>..] = [];
+    var goose_home: u8[>..] = [];
+    default_goose_home(goose_home);
+    var self_p: u8[>..] = [];
+    let _ = clutch_sys::self_exe(self_p);
+
+    buf.clear();
     if clutch::path_ref_len(sess.req_cc) > 0 {
-        req_cc.append(clutch::path_ref_view(sess.req_cc, sess.path_arena));
+        buf.append(clutch::path_ref_view(sess.req_cc, sess.path_arena));
     } else {
-        req_cc.append(clutch::cfg_cc(cfg));
+        buf.append(clutch::cfg_cc(cfg));
     }
+    let _ = clutch::path_ref_set(sess.req_cc, sess.path_arena, buf[..]);
 
     var tc = ResolvedToolchain { .. };
-    var tc_err: u8[>..] = [];
-    if !resolve_toolchain(req_cc[..], goose_home[..], self_p[..], tc, tc_err) {
+    var err: u8[>..] = [];
+    if !resolve_toolchain(buf[..], goose_home[..], self_p[..], tc, err) {
         write_stderr("clutch build: ");
-        write_stderr(tc_err[..]);
+        write_stderr(err[..]);
         write_stderr("\n");
         return 1;
     }
@@ -804,7 +892,6 @@ fn cmd_build(args: const u8[:][:]) -> i32 {
     }
     let _ = ensure_msvc_env_if_needed(tc, goose_home[..]);
 
-    // Level 2 DLL pre-step if configured in clutch.toml.
     if !no_dll && cfg.dlls.len > 0 {
         let d_rc = ensure_dll_targets(cfg, tc, goose_home[..], self_p[..], "", false, dll_debug);
         if d_rc != 0 { return d_rc; }
@@ -813,59 +900,166 @@ fn cmd_build(args: const u8[:][:]) -> i32 {
     var needs_debug = false;
     var needs_san = false;
     profile_needs_debug_or_standalone(cfg, sess.profile_name[..], sess.extra_rules[..], needs_debug, needs_san);
-    if needs_debug && !has_g_or_debug {
-        sess.injected_g = true;
-    }
+    if needs_debug && !has_g_or_debug { sess.injected_g = true; }
 
-    var cache_root: u8[>..] = [];
-    default_cache_root(goose_home[..], clutch::cfg_cache_dir(cfg), cache_root);
-    let _ = clutch::path_ref_set(sess.cache_root, sess.path_arena, cache_root[..]);
-    let _ = clutch::path_ref_set(sess.req_cc, sess.path_arena, req_cc[..]);
+    default_cache_root(goose_home[..], clutch::cfg_cache_dir(cfg), buf);
+    let _ = clutch::path_ref_set(sess.cache_root, sess.path_arena, buf[..]);
 
     if clutch::path_ref_len(sess.report_path) == 0 {
-        var abs_rep: u8[>..] = [];
-        if !clutch_sys::abs_path(".clutch-last-build.json", abs_rep) {
-            abs_rep.append(".clutch-last-build.json");
+        buf.clear();
+        if !clutch_sys::abs_path(".clutch-last-build.json", buf) {
+            buf.clear();
+            buf.append(".clutch-last-build.json");
         }
-        let _ = clutch::path_ref_set(sess.report_path, sess.path_arena, abs_rep[..]);
+        let _ = clutch::path_ref_set(sess.report_path, sess.path_arena, buf[..]);
     }
 
-    var sess_dir: u8[>..] = [];
-    sess_dir.append(goose_home[..]);
-    sess_dir.append("/clutch/sessions");
-    let _ = clutch_sys::mkdir_p(sess_dir[..]);
+    return exec_build_goose_session(
+        goose_home[..],
+        clutch::path_ref_view(tc.shim_cc_path, tc.path_arena),
+        sess,
+        goose_args[..],
+        goose_args_arena,
+        needs_san,
+        needs_debug,
+        has_standalone,
+        has_g_or_debug,
+        forced_out_path,
+    );
+}
 
-    var sess_file: u8[>..] = [];
-    sess_file.append(sess_dir[..]);
-    sess_file.append("/sess-");
-    clutch::append_i64(sess_file, clutch_sys::pid());
-    sess_file.push('-');
-    clutch::append_u64(sess_file, clock_ns() as u64);
-    sess_file.append(".cfg");
-    if !write_session_manifest(sess_file[..], sess) {
-        write_stderr("clutch build: failed to write session manifest\n");
-        return 1;
+fn run_path_stem(path: const u8[:], out: u8[>..]&) {
+    out.clear();
+    var last_sep: i64 = -1;
+    for i in path.len {
+        if path[i] == '/' || path[i] == '\\' { last_sep = i; }
+    }
+    var base = if last_sep >= 0 && last_sep + 1 < path.len { path[last_sep + 1..] } else { path };
+    let dot = clutch::last_index_of_byte(base, '.');
+    if dot > 0 && dot < base.len { base = base[..dot]; }
+    out.append(if base.len > 0 { base } else { "app" });
+}
+
+fn build_flag_takes_value(a: const u8[:]) -> bool {
+    return a == "--profile" || a == "--c-opt" || a == "--lto" || a == "-j" || a == "--jobs" ||
+        a == "--max-shard-mb" || a == "--coalesce-kb" || a == "--cc" || a == "--opt" ||
+        a == "--debug-ns" || a == "--san" || a == "--report" || a == "-o" ||
+        a == "--header" || a == "--include" || a == "-D" || a == "-I" || a == "-L" || a == "-l";
+}
+
+fn make_run_out_path(build_args: const u8[:][:], source_file: const u8[:], out_bin: u8[>..]&) -> bool {
+    out_bin.clear();
+    var buf: u8[>..] = [];
+    default_goose_home(buf);
+    buf.append("/clutch/run");
+    if !clutch_sys::mkdir_p(buf[..]) {
+        write_stderr("clutch run: cannot create run directory\n");
+        return false;
     }
 
-    let _ = clutch_sys::setenv("CLUTCH_INTERCEPT", "1");
-    let _ = clutch_sys::setenv("CLUTCH_SESSION", sess_file[..]);
-
-    var g_argv: u8[>..] = [];
-    push_nul_arg(g_argv, "goose");
-    push_nul_arg(g_argv, "build");
-    push_nul_arg(g_argv, "--cc");
-    push_nul_arg(g_argv, clutch::path_ref_view(tc.shim_cc_path, tc.path_arena));
-    if (needs_san || sess.lto[..] == "thin") && !has_standalone {
-        push_nul_arg(g_argv, "--standalone");
+    var hash_in: u8[>..] = [];
+    if source_file.len > 0 {
+        if !clutch_sys::abs_path(source_file, hash_in) {
+            hash_in.append(source_file);
+        }
     }
-    if needs_debug && !has_g_or_debug {
-        push_nul_arg(g_argv, "-g");
-    }
-    for gi in goose_args.len {
-        push_nul_arg(g_argv, clutch::path_ref_view(goose_args[gi], goose_args_arena));
+    hash_in.push('\n');
+    for &ba in build_args {
+        hash_in.append(ba);
+        hash_in.push(0);
     }
 
-    let rc = clutch_sys::exec_argv_passthrough(g_argv[..]);
-    let _ = delete_file(sess_file[..]);
-    return rc;
+    var h_hex: u8[>..] = [];
+    clutch::sha256_hex(hash_in[..], h_hex);
+    out_bin.append(buf[..]);
+    out_bin.push('/');
+    out_bin.append(if h_hex.len >= 16 { h_hex[..16] } else { h_hex[..] });
+    out_bin.push('_');
+    run_path_stem(source_file, buf);
+    out_bin.append(buf[..]);
+    if clutch_sys::host_os() == 1 { out_bin.append(".exe"); }
+    return true;
+}
+
+fn cmd_run(args: const u8[:][:]) -> i32 {
+    if has_help_flag_before_dd(args) {
+        print_run_help();
+        return 0;
+    }
+
+    var dd_idx: i64 = -1;
+    for i in args.len {
+        if args[i] == "--" {
+            dd_idx = i;
+            break;
+        }
+    }
+
+    let build_args: const u8[:][:] = if dd_idx >= 0 { args[..dd_idx] } else { args };
+    let prog_args: const u8[:][:] = if dd_idx >= 0 && dd_idx + 1 < args.len {
+        args[dd_idx + 1..]
+    } else {
+        args[args.len..]
+    };
+
+    if build_args.len == 0 {
+        write_stderr("usage: clutch run [clutch-opts] <file.goose> [goose-build-opts...] [-- <prog-args...>]\n");
+        return 2;
+    }
+
+    var src_idx:           i64 = -1;
+    var out_idx:           i64 = -1;
+    var explicit_o_inline: i64 = -1;
+    var i:                 i64 = 0;
+    while i < build_args.len {
+        let a = build_args[i];
+        if a == "-o" && i + 1 < build_args.len {
+            out_idx = i + 1;
+            explicit_o_inline = -1;
+            i += 2;
+            continue;
+        }
+        if a.len > 2 && clutch::starts_with(a, "-o") {
+            explicit_o_inline = i;
+            out_idx = -1;
+            i++;
+            continue;
+        }
+        if build_flag_takes_value(a) && i + 1 < build_args.len {
+            i += 2;
+            continue;
+        }
+        if !clutch::starts_with(a, "-") && clutch::ends_with(a, ".goose") && src_idx < 0 {
+            src_idx = i;
+        }
+        i++;
+    }
+
+    let source_file: const u8[:] = if src_idx >= 0 && src_idx < build_args.len { build_args[src_idx] } else { "" };
+    var out_bin: u8[>..] = [];
+    var is_forced = false;
+    if out_idx >= 0 && out_idx < build_args.len {
+        out_bin.append(build_args[out_idx]);
+    } else if explicit_o_inline >= 0 && explicit_o_inline < build_args.len {
+        let o_arg = build_args[explicit_o_inline];
+        if o_arg.len > 2 { out_bin.append(o_arg[2..]); }
+    } else {
+        if !make_run_out_path(build_args, source_file, out_bin) { return 1; }
+        is_forced = true;
+    }
+
+    let build_rc = cmd_build_impl(build_args, if is_forced { out_bin[..] } else { "" });
+    if build_rc != 0 { return build_rc; }
+
+    var exec_bin: u8[>..] = [];
+    if !clutch_sys::abs_path(out_bin[..], exec_bin) {
+        exec_bin.append(out_bin[..]);
+    }
+
+    var run_argv: u8[>..] = [];
+    push_nul_arg(run_argv, exec_bin[..]);
+    for &pa in prog_args {
+        push_nul_arg(run_argv, pa);
+    }
+    return clutch_sys::exec_argv_passthrough(run_argv[..]);
 }

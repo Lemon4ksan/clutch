@@ -53,17 +53,17 @@ fn compute_shard_cache_key(
     out_key:       u8[>..]&,
 ) {
     out_key.clear();
-    var buf: u8[>..] = [];
-    buf.append(CLUTCH_CACHE_FORMAT_VER);
-    buf.push('\n');
-    buf.append(tc_id);
-    buf.push('\n');
-    buf.append(shard_flags);
-    buf.push('\n');
-    buf.append(common_rt_sha);
-    buf.push('\n');
-    buf.append(shard_sha);
-    clutch::sha256_hex(buf[..], out_key);
+    var h = clutch::Sha256 { .. };
+    clutch::sha256_update(h, CLUTCH_CACHE_FORMAT_VER);
+    clutch::sha256_update(h, "\n");
+    clutch::sha256_update(h, tc_id);
+    clutch::sha256_update(h, "\n");
+    clutch::sha256_update(h, shard_flags);
+    clutch::sha256_update(h, "\n");
+    clutch::sha256_update(h, common_rt_sha);
+    clutch::sha256_update(h, "\n");
+    clutch::sha256_update(h, shard_sha);
+    clutch::sha256_final_hex(h, out_key);
 }
 
 fn build_cache_entry_paths(
@@ -119,6 +119,11 @@ fn serialize_shard_meta(m: const ShardMeta&, out: u8[>..]&) {
     out.push('\n');
 }
 
+inline fn parse_i64_into(v: const u8[:], dst: i64&) {
+    let n, ok = clutch::parse_i64(v);
+    if ok { dst = n; }
+}
+
 fn parse_shard_meta(text: const u8[:], out: ShardMeta&) -> bool {
     out = ShardMeta { .. };
     var rem: const u8[:] = text;
@@ -127,7 +132,7 @@ fn parse_shard_meta(text: const u8[:], out: ShardMeta&) -> bool {
         let line, rest = clutch::take_next_line(rem);
         rem = rest;
         let eq = clutch::index_of_byte(line, '=');
-        if eq <= 0 { continue; }
+        if eq <= 0 || eq >= line.len { continue; }
         let k = line[..eq];
         let v = line[eq + 1..];
         saw_any = true;
@@ -136,29 +141,21 @@ fn parse_shard_meta(text: const u8[:], out: ShardMeta&) -> bool {
         } else if k == "shard" {
             clutch::set_bounded(out.shard, v);
         } else if k == "c_bytes" {
-            let n, ok = clutch::parse_i64(v);
-            if ok { out.c_bytes = n; }
+            parse_i64_into(v, out.c_bytes);
         } else if k == "fn_count" {
-            let n, ok = clutch::parse_i64(v);
-            if ok { out.fn_count = n; }
+            parse_i64_into(v, out.fn_count);
         } else if k == "compile_ms" {
-            let n, ok = clutch::parse_i64(v);
-            if ok { out.compile_ms = n; }
+            parse_i64_into(v, out.compile_ms);
         } else if k == "peak_rss_kb" {
-            let n, ok = clutch::parse_i64(v);
-            if ok { out.peak_rss_kb = n; }
+            parse_i64_into(v, out.peak_rss_kb);
         } else if k == "obj_bytes" {
-            let n, ok = clutch::parse_i64(v);
-            if ok { out.obj_bytes = n; }
+            parse_i64_into(v, out.obj_bytes);
         } else if k == "text_bytes" {
-            let n, ok = clutch::parse_i64(v);
-            if ok { out.text_bytes = n; }
+            parse_i64_into(v, out.text_bytes);
         } else if k == "rodata_bytes" {
-            let n, ok = clutch::parse_i64(v);
-            if ok { out.rodata_bytes = n; }
+            parse_i64_into(v, out.rodata_bytes);
         } else if k == "data_bytes" {
-            let n, ok = clutch::parse_i64(v);
-            if ok { out.data_bytes = n; }
+            parse_i64_into(v, out.data_bytes);
         }
     }
     return saw_any;
@@ -213,20 +210,22 @@ fn cache_publish(
     guard clutch_sys::mkdir_p(dir[..]) else { return false; }
 
     // Stage into same directory as final_obj so atomic rename stays on one filesystem.
-    var staged_obj: u8[>..] = [];
-    staged_obj.append(dir[..]);
-    staged_obj.push('/');
-    staged_obj.append(key);
-    staged_obj.append(".tmp.");
-    clutch::append_i64(staged_obj, clutch_sys::pid());
-    staged_obj.append(obj_ext_for_style(style));
+    let pid = clutch_sys::pid();
+    var staged: u8[>..] = [];
+    staged.append(dir[..]);
+    staged.push('/');
+    staged.append(key);
+    staged.append(".tmp.");
+    clutch::append_i64(staged, pid);
+    let base_len = staged.len;
+    staged.append(obj_ext_for_style(style));
 
-    if !clutch_sys::atomic_rename(tmp_obj_path, staged_obj[..]) {
-        guard clutch_sys::copy_file(tmp_obj_path, staged_obj[..]) else { return false; }
+    if !clutch_sys::atomic_rename(tmp_obj_path, staged[..]) {
+        guard clutch_sys::copy_file(tmp_obj_path, staged[..]) else { return false; }
         let _ = delete_file(tmp_obj_path);
     }
-    if !clutch_sys::atomic_rename(staged_obj[..], final_obj[..]) {
-        let _ = delete_file(staged_obj[..]);
+    if !clutch_sys::atomic_rename(staged[..], final_obj[..]) {
+        let _ = delete_file(staged[..]);
         // On Windows, a concurrent build publishing the same SHA-256 object can hold `final_obj`
         // open in the linker (`ERROR_SHARING_VIOLATION`). If the identical content-addressed
         // object is already present and non-empty, treat it as published.
@@ -237,16 +236,11 @@ fn cache_publish(
 
     var meta_txt: u8[>..] = [];
     serialize_shard_meta(meta, meta_txt);
-    var staged_m: u8[>..] = [];
-    staged_m.append(dir[..]);
-    staged_m.push('/');
-    staged_m.append(key);
-    staged_m.append(".tmp.");
-    clutch::append_i64(staged_m, clutch_sys::pid());
-    staged_m.append(".meta");
-    if write_file(staged_m[..], meta_txt[..]) {
-        if !clutch_sys::atomic_rename(staged_m[..], final_m[..]) {
-            let _ = delete_file(staged_m[..]);
+    while staged.len > base_len { staged.pop(); }
+    staged.append(".meta");
+    if write_file(staged[..], meta_txt[..]) {
+        if !clutch_sys::atomic_rename(staged[..], final_m[..]) {
+            let _ = delete_file(staged[..]);
         }
     }
 
@@ -298,15 +292,15 @@ fn cache_stats(
     out_dll_entries: i64&,
     out_dll_bytes:   i64&,
 ) {
-    var obj_dir: u8[>..] = [];
-    obj_dir.append(cache_root);
-    obj_dir.append("/cache");
-    scan_cache_subdir_stats(obj_dir[..], out_entries, out_bytes);
+    var sub: u8[>..] = [];
+    sub.append(cache_root);
+    sub.append("/cache");
+    scan_cache_subdir_stats(sub[..], out_entries, out_bytes);
 
-    var dll_dir: u8[>..] = [];
-    dll_dir.append(cache_root);
-    dll_dir.append("/dll");
-    scan_cache_subdir_stats(dll_dir[..], out_dll_entries, out_dll_bytes);
+    sub.clear();
+    sub.append(cache_root);
+    sub.append("/dll");
+    scan_cache_subdir_stats(sub[..], out_dll_entries, out_dll_bytes);
 }
 
 fn cache_prune(
@@ -378,11 +372,15 @@ fn cache_prune(
         while i < items.len {
             let cur = items[i];
             var j: i64 = i;
-            while j >= gap && items[j - gap].mtime > cur.mtime {
-                items[j] = items[j - gap];
-                j -= gap;
+            while j >= gap && j < items.len {
+                let prev = j - gap;
+                if prev < 0 || prev >= items.len || items[prev].mtime <= cur.mtime { break; }
+                items[j] = items[prev];
+                j = prev;
             }
-            items[j] = cur;
+            if j >= 0 && j < items.len {
+                items[j] = cur;
+            }
             i++;
         }
         gap /= 2;
@@ -400,18 +398,14 @@ fn cache_prune(
 }
 
 fn cache_clear(cache_root: const u8[:]) -> bool {
-    var obj_dir: u8[>..] = [];
-    obj_dir.append(cache_root);
-    obj_dir.append("/cache");
-    var dll_dir: u8[>..] = [];
-    dll_dir.append(cache_root);
-    dll_dir.append("/dll");
+    var sub: u8[>..] = [];
     var ok = true;
-    if is_dir(obj_dir[..]) {
-        if !clutch_sys::remove_tree(obj_dir[..]) { ok = false; }
-    }
-    if is_dir(dll_dir[..]) {
-        if !clutch_sys::remove_tree(dll_dir[..]) { ok = false; }
-    }
+    sub.append(cache_root);
+    sub.append("/cache");
+    if is_dir(sub[..]) && !clutch_sys::remove_tree(sub[..]) { ok = false; }
+    sub.clear();
+    sub.append(cache_root);
+    sub.append("/dll");
+    if is_dir(sub[..]) && !clutch_sys::remove_tree(sub[..]) { ok = false; }
     return ok;
 }

@@ -65,6 +65,53 @@ fn probe_goose_version(out: u8[>..]&) {
     }
 }
 
+fn short_hash12(h: const u8[:]) -> const u8[:] {
+    return if h.len >= 12 { h[..12] } else { h };
+}
+
+fn ensure_parent_dir(path: const u8[:]) -> bool {
+    var parent: u8[>..] = [];
+    dir_of_path(path, parent);
+    if parent.len == 0 { return true; }
+    return clutch_sys::mkdir_p(parent[..]);
+}
+
+fn atomic_copy_file(src: const u8[:], dst: const u8[:], make_parent: bool) -> bool {
+    if make_parent {
+        guard ensure_parent_dir(dst) else { return false; }
+    }
+    var tmp: u8[>..] = [];
+    tmp.append(dst);
+    tmp.append(".tmp.");
+    clutch::append_i64(tmp, clutch_sys::pid());
+    guard clutch_sys::copy_file(src, tmp[..]) else { return false; }
+    guard clutch_sys::atomic_rename(tmp[..], dst) else {
+        let _ = delete_file(tmp[..]);
+        return false;
+    }
+    return true;
+}
+
+fn append_hashed_file(path: const u8[:], label: const u8[:], manifest: u8[>..]&) -> bool {
+    var content: u8[>..] = [];
+    guard read_file(path, content) else { return false; }
+    var fh: u8[>..] = [];
+    clutch::sha256_hex(content[..], fh);
+    manifest.append(label);
+    manifest.push('=');
+    manifest.append(fh[..]);
+    manifest.push('\n');
+    return true;
+}
+
+fn append_hashed_rel_file(dir: const u8[:], rel: const u8[:], manifest: u8[>..]&) {
+    var full_p: u8[>..] = [];
+    full_p.append(dir);
+    full_p.push('/');
+    full_p.append(rel);
+    let _ = append_hashed_file(full_p[..], rel, manifest);
+}
+
 fn compute_dll_tree_hash(
     cfg:       const clutch::ClutchConfig&,
     t:         const clutch::DllTarget&,
@@ -89,24 +136,12 @@ fn compute_dll_tree_hash(
 
     let entry = clutch::dll_entry(cfg, t);
     guard entry.len > 0 && file_exists(entry) else { return false; }
-
-    // Always hash the entry file explicitly.
-    var entry_bytes: u8[>..] = [];
-    guard read_file(entry, entry_bytes) else { return false; }
-    var entry_h: u8[>..] = [];
-    clutch::sha256_hex(entry_bytes[..], entry_h);
     manifest.append("entry:");
-    manifest.append(entry);
-    manifest.push('=');
-    manifest.append(entry_h[..]);
-    manifest.push('\n');
+    guard append_hashed_file(entry, entry, manifest) else { return false; }
 
     let watch_blob = clutch::dll_watch_dirs(cfg, t);
     var rem:       const u8[:] = watch_blob;
     var files_buf: u8[>..]     = [];
-    var full_p:    u8[>..]     = [];
-    var content:   u8[>..]     = [];
-    var fh:        u8[>..]     = [];
     while rem.len > 0 {
         let dir_raw, rest = clutch::take_next_line(rem);
         rem = rest;
@@ -116,41 +151,24 @@ fn compute_dll_tree_hash(
         manifest.append(d);
         manifest.push('\n');
         if file_exists(d) && !is_dir(d) {
-            content.clear();
-            if read_file(d, content) {
-                fh.clear();
-                clutch::sha256_hex(content[..], fh);
-                manifest.append(d);
-                manifest.push('=');
-                manifest.append(fh[..]);
-                manifest.push('\n');
-            }
+            let _ = append_hashed_file(d, d, manifest);
             continue;
         }
         if !is_dir(d) { continue; }
         files_buf.clear();
         if !clutch_sys::walk_files(d, files_buf) { continue; }
-        var f_pos: i64 = 0;
-        while f_pos < files_buf.len {
-            let nl = clutch::index_of_byte(files_buf[f_pos..], '\n');
-            let f_end = if nl >= 0 { f_pos + nl } else { files_buf.len };
-            var rel_end = f_end;
-            if rel_end > f_pos && files_buf[rel_end - 1] == '\r' { rel_end--; }
-            let cur_pos = f_pos;
-            f_pos = if nl >= 0 { f_end + 1 } else { files_buf.len };
-            if rel_end <= cur_pos { continue; }
-            full_p.clear();
-            full_p.append(d);
-            full_p.push('/');
-            full_p.append(files_buf[cur_pos..rel_end]);
-            content.clear();
-            if !read_file(full_p[..], content) { continue; }
-            fh.clear();
-            clutch::sha256_hex(content[..], fh);
-            manifest.append(files_buf[cur_pos..rel_end]);
-            manifest.push('=');
-            manifest.append(fh[..]);
-            manifest.push('\n');
+        var f_rem: const u8[:] = files_buf[..];
+        while f_rem.len > 0 {
+            let rel_raw, f_rest = clutch::take_next_line(f_rem);
+            f_rem = f_rest;
+            let rel = if rel_raw.len > 0 && rel_raw[rel_raw.len - 1] == '\r' {
+                rel_raw[..rel_raw.len - 1]
+            } else {
+                rel_raw
+            };
+            if rel.len > 0 {
+                append_hashed_rel_file(d, rel, manifest);
+            }
         }
     }
 
@@ -172,12 +190,9 @@ fn read_local_stamp(dll_path: const u8[:], out: u8[>..]&) -> bool {
     sp.append(dll_path);
     sp.append(".clutch-stamp");
     guard file_exists(sp[..]) else { return false; }
-    guard read_file(sp[..], out) else { return false; }
-    let t = clutch::trim_ascii(out[..]);
-    var tmp: u8[>..] = [];
-    tmp.append(t);
-    out.clear();
-    out.append(tmp[..]);
+    var raw: u8[>..] = [];
+    guard read_file(sp[..], raw) else { return false; }
+    out.append(clutch::trim_ascii(raw[..]));
     return out.len > 0;
 }
 
@@ -197,66 +212,73 @@ fn restore_cached_dll(
     out_header: const u8[:],
     tree_hash:  const u8[:],
 ) -> bool {
-    var c_dll: u8[>..] = [];
-    c_dll.append(cache_dir);
-    c_dll.append("/artifact.bin");
-    guard file_exists(c_dll[..]) else { return false; }
+    var c_path: u8[>..] = [];
+    c_path.append(cache_dir);
+    c_path.append("/artifact.bin");
+    guard file_exists(c_path[..]) else { return false; }
+    guard atomic_copy_file(c_path[..], out_dll, true) else { return false; }
+    let _ = clutch_sys::touch_mtime(c_path[..]);
 
-    var dll_parent: u8[>..] = [];
-    dir_of_path(out_dll, dll_parent);
-    if dll_parent.len > 0 {
-        guard clutch_sys::mkdir_p(dll_parent[..]) else { return false; }
-    }
-    var tmp_dll: u8[>..] = [];
-    tmp_dll.append(out_dll);
-    tmp_dll.append(".tmp.");
-    clutch::append_i64(tmp_dll, clutch_sys::pid());
-    guard clutch_sys::copy_file(c_dll[..], tmp_dll[..]) else { return false; }
-    guard clutch_sys::atomic_rename(tmp_dll[..], out_dll) else {
-        let _ = delete_file(tmp_dll[..]);
-        return false;
-    }
-
-    var c_lib: u8[>..] = [];
-    c_lib.append(cache_dir);
-    c_lib.append("/artifact.lib");
-    if file_exists(c_lib[..]) {
+    c_path.clear();
+    c_path.append(cache_dir);
+    c_path.append("/artifact.lib");
+    if file_exists(c_path[..]) {
         var out_lib: u8[>..] = [];
         replace_ext_lib(out_dll, out_lib);
         if out_lib.len > 0 {
-            var tmp_lib: u8[>..] = [];
-            tmp_lib.append(out_lib[..]);
-            tmp_lib.append(".tmp.");
-            clutch::append_i64(tmp_lib, clutch_sys::pid());
-            if clutch_sys::copy_file(c_lib[..], tmp_lib[..]) {
-                let _ = clutch_sys::atomic_rename(tmp_lib[..], out_lib[..]);
-            }
+            let _ = atomic_copy_file(c_path[..], out_lib[..], false);
         }
     }
 
     if out_header.len > 0 {
-        var c_hdr: u8[>..] = [];
-        c_hdr.append(cache_dir);
-        c_hdr.append("/artifact.h");
-        guard file_exists(c_hdr[..]) else { return false; }
-        var hdr_parent: u8[>..] = [];
-        dir_of_path(out_header, hdr_parent);
-        if hdr_parent.len > 0 {
-            guard clutch_sys::mkdir_p(hdr_parent[..]) else { return false; }
-        }
-        var tmp_h: u8[>..] = [];
-        tmp_h.append(out_header);
-        tmp_h.append(".tmp.");
-        clutch::append_i64(tmp_h, clutch_sys::pid());
-        guard clutch_sys::copy_file(c_hdr[..], tmp_h[..]) else { return false; }
-        guard clutch_sys::atomic_rename(tmp_h[..], out_header) else {
-            let _ = delete_file(tmp_h[..]);
-            return false;
-        }
+        c_path.clear();
+        c_path.append(cache_dir);
+        c_path.append("/artifact.h");
+        guard file_exists(c_path[..]) else { return false; }
+        guard atomic_copy_file(c_path[..], out_header, true) else { return false; }
     }
 
-    let _ = clutch_sys::touch_mtime(c_dll[..]);
     return write_local_stamp(out_dll, tree_hash);
+}
+
+fn exec_dll_build_isolated(argv_nul: const u8[:]) -> i32 {
+    var saved_prof: u8[>..] = [];
+    var saved_opt:  u8[>..] = [];
+    var saved_lto:  u8[>..] = [];
+    let had_prof = env("CLUTCH_PROFILE", saved_prof);
+    let had_opt = env("CLUTCH_OPT", saved_opt);
+    let had_lto = env("CLUTCH_LTO", saved_lto);
+    if had_prof { let _ = clutch_sys::setenv("CLUTCH_PROFILE", ""); }
+    if had_opt { let _ = clutch_sys::setenv("CLUTCH_OPT", ""); }
+    if had_lto { let _ = clutch_sys::setenv("CLUTCH_LTO", ""); }
+    let rc = clutch_sys::exec_argv_passthrough(argv_nul);
+    if had_prof { let _ = clutch_sys::setenv("CLUTCH_PROFILE", saved_prof[..]); }
+    if had_opt { let _ = clutch_sys::setenv("CLUTCH_OPT", saved_opt[..]); }
+    if had_lto { let _ = clutch_sys::setenv("CLUTCH_LTO", saved_lto[..]); }
+    return rc;
+}
+
+fn publish_cached_dll(c_dir: const u8[:], out_dll: const u8[:], out_hdr: const u8[:]) {
+    if !clutch_sys::mkdir_p(c_dir) { return; }
+    var c_dst: u8[>..] = [];
+    c_dst.append(c_dir);
+    c_dst.append("/artifact.bin");
+    let _ = atomic_copy_file(out_dll, c_dst[..], false);
+
+    var out_lib: u8[>..] = [];
+    replace_ext_lib(out_dll, out_lib);
+    if out_lib.len > 0 && file_exists(out_lib[..]) {
+        c_dst.clear();
+        c_dst.append(c_dir);
+        c_dst.append("/artifact.lib");
+        let _ = atomic_copy_file(out_lib[..], c_dst[..], false);
+    }
+    if out_hdr.len > 0 && file_exists(out_hdr) {
+        c_dst.clear();
+        c_dst.append(c_dir);
+        c_dst.append("/artifact.h");
+        let _ = atomic_copy_file(out_hdr, c_dst[..], false);
+    }
 }
 
 fn ensure_dll_targets(
@@ -268,9 +290,7 @@ fn ensure_dll_targets(
     force:         bool,
     dll_debug:     bool,
 ) -> i32 {
-    if cfg.dlls.len == 0 {
-        return 0;
-    }
+    if cfg.dlls.len == 0 { return 0; }
 
     var cache_root: u8[>..] = [];
     default_cache_root(goose_home, clutch::cfg_cache_dir(cfg), cache_root);
@@ -278,223 +298,213 @@ fn ensure_dll_targets(
     probe_goose_version(goose_ver);
     let hos = clutch_sys::host_os();
 
-    for i in cfg.dlls.len {
-        let t .= cfg.dlls[i];
-        if filter_name.len > 0 && t.name[..] != filter_name {
-            continue;
-        }
-        var out_dll: u8[>..] = [];
+    var out_dll:   u8[>..] = [];
+    var tree_hash: u8[>..] = [];
+    var c_dir:     u8[>..] = [];
+    var scratch:   u8[>..] = [];
+
+    for &t in cfg.dlls {
+        if filter_name.len > 0 && t.name[..] != filter_name { continue; }
         resolve_dll_output_path(cfg, t, hos, out_dll);
         let out_hdr = clutch::dll_out_header(cfg, t);
 
-        var tree_hash: u8[>..] = [];
         if !compute_dll_tree_hash(cfg, t, goose_ver[..], tc.cc_id[..], tc.abi_key[..], dll_debug, tree_hash) {
-            var err: u8[>..] = [];
-            err.append("clutch dll: cannot hash target ");
-            err.append(t.name[..]);
-            err.append(" (missing entry ");
-            err.append(clutch::dll_entry(cfg, t));
-            err.append(")\n");
-            write_stderr(err[..]);
+            write_stderr("clutch dll: cannot hash target ");
+            write_stderr(t.name[..]);
+            write_stderr(" (missing entry ");
+            write_stderr(clutch::dll_entry(cfg, t));
+            write_stderr(")\n");
             return 1;
         }
 
-        var c_dir: u8[>..] = [];
+        c_dir.clear();
         c_dir.append(cache_root[..]);
         c_dir.append("/dll/");
         c_dir.append(t.name[..]);
         c_dir.push('/');
         c_dir.append(tree_hash[..]);
 
-        var c_bin: u8[>..] = [];
-        c_bin.append(c_dir[..]);
-        c_bin.append("/artifact.bin");
-
+        let h12 = short_hash12(tree_hash[..]);
         if !force {
-            var cur_stamp: u8[>..] = [];
             let hdr_ok = out_hdr.len == 0 || file_exists(out_hdr);
             if file_exists(out_dll[..]) && hdr_ok &&
-                read_local_stamp(out_dll[..], cur_stamp) && cur_stamp[..] == tree_hash[..] {
-                var msg: u8[>..] = [];
-                msg.append("clutch dll: ");
-                msg.append(t.name[..]);
-                msg.append(" up-to-date (");
-                msg.append(tree_hash[..12]);
-                msg.append(")\n");
-                write_stderr(msg[..]);
+                read_local_stamp(out_dll[..], scratch) && scratch[..] == tree_hash[..] {
+                write_stderr("clutch dll: ");
+                write_stderr(t.name[..]);
+                write_stderr(" up-to-date (");
+                write_stderr(h12);
+                write_stderr(")\n");
                 continue;
             }
-            if file_exists(c_bin[..]) {
-                if restore_cached_dll(c_dir[..], out_dll[..], out_hdr, tree_hash[..]) {
-                    var msg: u8[>..] = [];
-                    msg.append("clutch dll: ");
-                    msg.append(t.name[..]);
-                    msg.append(" restored from cache (");
-                    msg.append(tree_hash[..12]);
-                    msg.append(")\n");
-                    write_stderr(msg[..]);
-                    continue;
-                }
+            scratch.clear();
+            scratch.append(c_dir[..]);
+            scratch.append("/artifact.bin");
+            if file_exists(scratch[..]) && restore_cached_dll(c_dir[..], out_dll[..], out_hdr, tree_hash[..]) {
+                write_stderr("clutch dll: ");
+                write_stderr(t.name[..]);
+                write_stderr(" restored from cache (");
+                write_stderr(h12);
+                write_stderr(")\n");
+                continue;
             }
         }
 
-        // Cache miss (or --force): build via `clutch build --no-dll --shared` inheriting active ABI toolchain only.
-        var dll_parent: u8[>..] = [];
-        dir_of_path(out_dll[..], dll_parent);
-        if dll_parent.len > 0 {
-            let _ = clutch_sys::mkdir_p(dll_parent[..]);
-        }
-        if out_hdr.len > 0 {
-            var hdr_parent: u8[>..] = [];
-            dir_of_path(out_hdr, hdr_parent);
-            if hdr_parent.len > 0 {
-                let _ = clutch_sys::mkdir_p(hdr_parent[..]);
-            }
-        }
+        let _ = ensure_parent_dir(out_dll[..]);
+        if out_hdr.len > 0 { let _ = ensure_parent_dir(out_hdr); }
 
-        var argv_nul: u8[>..] = [];
-        push_nul_arg(argv_nul, self_exe_path);
-        push_nul_arg(argv_nul, "build");
-        push_nul_arg(argv_nul, "--no-dll");
-        push_nul_arg(argv_nul, "--shared");
-        // Isolate cached DLL artifacts from host default_profile / CLUTCH_PROFILE / CLUTCH_OPT / CLUTCH_LTO.
-        push_nul_arg(argv_nul, "--profile");
-        push_nul_arg(argv_nul, "__dll_none__");
-        push_nul_arg(argv_nul, "--lto");
-        push_nul_arg(argv_nul, "none");
-        push_nul_arg(argv_nul, "--c-opt");
-        push_nul_arg(argv_nul, if dll_debug { "O0" } else { "O2" });
-        push_nul_arg(argv_nul, "--cc");
+        scratch.clear();
+        push_nul_arg(scratch, self_exe_path);
+        push_nul_arg(scratch, "build");
+        push_nul_arg(scratch, "--no-dll");
+        push_nul_arg(scratch, "--shared");
+        push_nul_arg(scratch, "--profile");
+        push_nul_arg(scratch, "__dll_none__");
+        push_nul_arg(scratch, "--lto");
+        push_nul_arg(scratch, "none");
+        push_nul_arg(scratch, "--c-opt");
+        push_nul_arg(scratch, if dll_debug { "O0" } else { "O2" });
+        push_nul_arg(scratch, "--cc");
         if clutch::starts_with(tc.abi_key[..], "custom-") {
-            push_nul_arg(argv_nul, clutch::path_ref_view(tc.cc_path, tc.path_arena));
+            push_nul_arg(scratch, clutch::path_ref_view(tc.cc_path, tc.path_arena));
         } else {
-            push_nul_arg(argv_nul, tc.abi_key[..]);
+            push_nul_arg(scratch, tc.abi_key[..]);
         }
-        if dll_debug {
-            push_nul_arg(argv_nul, "-g");
-        }
+        if dll_debug { push_nul_arg(scratch, "-g"); }
         if out_hdr.len > 0 {
-            push_nul_arg(argv_nul, "--header");
-            push_nul_arg(argv_nul, out_hdr);
+            push_nul_arg(scratch, "--header");
+            push_nul_arg(scratch, out_hdr);
         }
-        push_nul_arg(argv_nul, "-o");
-        push_nul_arg(argv_nul, out_dll[..]);
+        push_nul_arg(scratch, "-o");
+        push_nul_arg(scratch, out_dll[..]);
         var gf_rem: const u8[:] = t.goose_flags[..];
         while gf_rem.len > 0 {
             let fl, rest = clutch::take_next_line(gf_rem);
             gf_rem = rest;
             let tf = clutch::trim_ascii(fl);
-            if tf.len > 0 {
-                push_nul_arg(argv_nul, tf);
-            }
+            if tf.len > 0 { push_nul_arg(scratch, tf); }
         }
-        push_nul_arg(argv_nul, clutch::dll_entry(cfg, t));
+        push_nul_arg(scratch, clutch::dll_entry(cfg, t));
 
-        var build_msg: u8[>..] = [];
-        build_msg.append("clutch dll: building ");
-        build_msg.append(t.name[..]);
-        build_msg.append(" (");
-        build_msg.append(tree_hash[..12]);
-        build_msg.append(")...\n");
-        write_stderr(build_msg[..]);
+        write_stderr("clutch dll: building ");
+        write_stderr(t.name[..]);
+        write_stderr(" (");
+        write_stderr(h12);
+        write_stderr(")...\n");
 
-        // Temporarily clear host profile/opt/lto env vars while building the shared DLL.
-        var saved_prof: u8[>..] = [];
-        var saved_opt:  u8[>..] = [];
-        var saved_lto:  u8[>..] = [];
-        let had_prof = env("CLUTCH_PROFILE", saved_prof);
-        let had_opt = env("CLUTCH_OPT", saved_opt);
-        let had_lto = env("CLUTCH_LTO", saved_lto);
-        if had_prof { let _ = clutch_sys::setenv("CLUTCH_PROFILE", ""); }
-        if had_opt { let _ = clutch_sys::setenv("CLUTCH_OPT", ""); }
-        if had_lto { let _ = clutch_sys::setenv("CLUTCH_LTO", ""); }
-        let rc = clutch_sys::exec_argv_passthrough(argv_nul[..]);
-        if had_prof { let _ = clutch_sys::setenv("CLUTCH_PROFILE", saved_prof[..]); }
-        if had_opt { let _ = clutch_sys::setenv("CLUTCH_OPT", saved_opt[..]); }
-        if had_lto { let _ = clutch_sys::setenv("CLUTCH_LTO", saved_lto[..]); }
-        if rc != 0 {
-            return rc;
-        }
+        let rc = exec_dll_build_isolated(scratch[..]);
+        if rc != 0 { return rc; }
 
-        // Publish built DLL + optional header + optional MSVC .lib into cache.
-        if clutch_sys::mkdir_p(c_dir[..]) {
-            var tmp_c: u8[>..] = [];
-            tmp_c.append(c_bin[..]);
-            tmp_c.append(".tmp.");
-            clutch::append_i64(tmp_c, clutch_sys::pid());
-            if clutch_sys::copy_file(out_dll[..], tmp_c[..]) {
-                let _ = clutch_sys::atomic_rename(tmp_c[..], c_bin[..]);
-            }
-            var out_lib: u8[>..] = [];
-            replace_ext_lib(out_dll[..], out_lib);
-            if out_lib.len > 0 && file_exists(out_lib[..]) {
-                var c_lib: u8[>..] = [];
-                c_lib.append(c_dir[..]);
-                c_lib.append("/artifact.lib");
-                var tmp_l: u8[>..] = [];
-                tmp_l.append(c_lib[..]);
-                tmp_l.append(".tmp.");
-                clutch::append_i64(tmp_l, clutch_sys::pid());
-                if clutch_sys::copy_file(out_lib[..], tmp_l[..]) {
-                    let _ = clutch_sys::atomic_rename(tmp_l[..], c_lib[..]);
-                }
-            }
-            if out_hdr.len > 0 && file_exists(out_hdr) {
-                var c_hdr: u8[>..] = [];
-                c_hdr.append(c_dir[..]);
-                c_hdr.append("/artifact.h");
-                var tmp_h: u8[>..] = [];
-                tmp_h.append(c_hdr[..]);
-                tmp_h.append(".tmp.");
-                clutch::append_i64(tmp_h, clutch_sys::pid());
-                if clutch_sys::copy_file(out_hdr, tmp_h[..]) {
-                    let _ = clutch_sys::atomic_rename(tmp_h[..], c_hdr[..]);
-                }
-            }
-        }
+        publish_cached_dll(c_dir[..], out_dll[..], out_hdr);
         let _ = write_local_stamp(out_dll[..], tree_hash[..]);
     }
     return 0;
 }
 
-fn cmd_dll(args: const u8[:][:]) -> i32 {
-    var goose_home: u8[>..] = [];
-    default_goose_home(goose_home);
-    var self_p: u8[>..] = [];
-    let _ = clutch_sys::self_exe(self_p);
+fn print_dll_help() {
+    write_stdout("Usage:\n  clutch dll <build|status|clean> [name] [options]\n\nBuild, inspect, or clean Level 2 [[dll]] shared-library targets from clutch.toml.\n\nSubcommands:\n  build [name]     Build or restore cached DLL target(s)\n  status [name]    Show fresh/cached/stale status (default)\n  clean [name]     Remove local and cached DLL artifacts\n\nOptions:\n  --force          Rebuild even when cache/stamp is fresh\n  --dll-debug      Build DLL targets with -O0 -g\n  --cc <cc>        Override C compiler/ABI\n  --config <path>  Path to clutch.toml\n  -h, --help       Show this help message\n");
+}
 
-    let sub = if args.len > 0 { args[0] } else { "status" };
-    var cfg_path: u8[>..] = [];
-    var ci:       i64     = 1;
-    while ci < args.len {
-        if args[ci] == "--config" && ci + 1 < args.len {
-            cfg_path.clear();
-            cfg_path.append(args[ci + 1]);
-            ci += 2;
-        } else {
-            ci++;
-        }
-    }
-
-    var cfg = clutch::ClutchConfig { .. };
+fn load_dll_config(cfg_path: const u8[:], cfg: clutch::ClutchConfig&) -> bool {
     if cfg_path.len > 0 {
         var toml_txt: u8[>..] = [];
-        if !read_file(cfg_path[..], toml_txt) || !clutch::parse_config_toml(toml_txt[..], cfg) {
-            write_stderr("clutch dll: failed to read config: ");
-            write_stderr(cfg_path[..]);
-            write_stderr("\n");
-            return 1;
-        }
-    } else {
-        let _ = clutch::load_config(".", cfg);
+        return read_file(cfg_path, toml_txt) && clutch::parse_config_toml(toml_txt[..], cfg);
     }
-    clutch::apply_env_overrides(cfg);
+    let _ = clutch::load_config(".", cfg);
+    return true;
+}
 
-    var filter_name: u8[..64] = [];
+fn cmd_dll_status(
+    cfg:         const clutch::ClutchConfig&,
+    tc:          const ResolvedToolchain&,
+    goose_home:  const u8[:],
+    filter_name: const u8[:],
+    dll_debug:   bool,
+) -> i32 {
+    if cfg.dlls.len == 0 {
+        write_stdout("no [[dll]] targets configured in clutch.toml\n");
+        return 0;
+    }
+    var cache_root: u8[>..] = [];
+    default_cache_root(goose_home, clutch::cfg_cache_dir(cfg), cache_root);
+    var goose_ver: u8[>..] = [];
+    probe_goose_version(goose_ver);
+    let hos = clutch_sys::host_os();
+    var out_dll: u8[>..] = [];
+    var th:      u8[>..] = [];
+    var scratch: u8[>..] = [];
+    for &t in cfg.dlls {
+        if filter_name.len > 0 && t.name[..] != filter_name { continue; }
+        resolve_dll_output_path(cfg, t, hos, out_dll);
+        let ok_h = compute_dll_tree_hash(cfg, t, goose_ver[..], tc.cc_id[..], tc.abi_key[..], dll_debug, th);
+        var status: const u8[:] = "missing";
+        if ok_h {
+            if file_exists(out_dll[..]) && read_local_stamp(out_dll[..], scratch) && scratch[..] == th[..] {
+                status = "fresh";
+            } else {
+                scratch.clear();
+                scratch.append(cache_root[..]);
+                scratch.append("/dll/");
+                scratch.append(t.name[..]);
+                scratch.push('/');
+                scratch.append(th[..]);
+                scratch.append("/artifact.bin");
+                status = if file_exists(scratch[..]) { "cached" } else { "stale" };
+            }
+        }
+        write_stdout(t.name[..]);
+        write_stdout("  ");
+        write_stdout(status);
+        write_stdout("  ");
+        write_stdout(out_dll[..]);
+        if ok_h {
+            write_stdout("  ");
+            write_stdout(short_hash12(th[..]));
+        }
+        write_stdout("\n");
+    }
+    return 0;
+}
+
+fn cmd_dll_clean(cfg: const clutch::ClutchConfig&, goose_home: const u8[:], filter_name: const u8[:]) -> i32 {
+    var cache_root: u8[>..] = [];
+    default_cache_root(goose_home, clutch::cfg_cache_dir(cfg), cache_root);
+    let hos = clutch_sys::host_os();
+    var out_dll: u8[>..] = [];
+    var scratch: u8[>..] = [];
+    for &t in cfg.dlls {
+        if filter_name.len > 0 && t.name[..] != filter_name { continue; }
+        resolve_dll_output_path(cfg, t, hos, out_dll);
+        let _ = delete_file(out_dll[..]);
+        scratch.clear();
+        scratch.append(out_dll[..]);
+        scratch.append(".clutch-stamp");
+        let _ = delete_file(scratch[..]);
+        scratch.clear();
+        scratch.append(cache_root[..]);
+        scratch.append("/dll/");
+        scratch.append(t.name[..]);
+        if is_dir(scratch[..]) {
+            let _ = clutch_sys::remove_tree(scratch[..]);
+        }
+    }
+    write_stdout("dll artifacts cleaned\n");
+    return 0;
+}
+
+fn cmd_dll(args: const u8[:][:]) -> i32 {
+    for hi in args.len {
+        if args[hi] == "--" { break; }
+        if args[hi] == "--help" || args[hi] == "-h" {
+            print_dll_help();
+            return 0;
+        }
+    }
+    let sub = if args.len > 0 { args[0] } else { "status" };
+    var cfg_idx:    i64 = -1;
+    var filter_idx: i64 = -1;
+    var cc_idx:     i64 = -1;
     var force = false;
     var dll_debug = false;
-    var req_cc: u8[>..] = [];
-    req_cc.append(clutch::cfg_cc(cfg));
 
     var i: i64 = 1;
     while i < args.len {
@@ -506,22 +516,40 @@ fn cmd_dll(args: const u8[:][:]) -> i32 {
             dll_debug = true;
             i++;
         } else if a == "--cc" && i + 1 < args.len {
-            req_cc.clear();
-            req_cc.append(args[i + 1]);
+            cc_idx = i + 1;
             i += 2;
         } else if a == "--config" && i + 1 < args.len {
+            cfg_idx = i + 1;
             i += 2;
-        } else if !clutch::starts_with(a, "-") && filter_name.len == 0 {
-            clutch::set_bounded(filter_name, a);
+        } else if !clutch::starts_with(a, "-") && filter_idx < 0 {
+            filter_idx = i;
             i++;
         } else {
             i++;
         }
     }
+    let cfg_path:    const u8[:] = if cfg_idx >= 0 && cfg_idx < args.len { args[cfg_idx] } else { "" };
+    let filter_name: const u8[:] = if filter_idx >= 0 && filter_idx < args.len { args[filter_idx] } else { "" };
+    let cli_cc:      const u8[:] = if cc_idx >= 0 && cc_idx < args.len { args[cc_idx] } else { "" };
 
+    var cfg = clutch::ClutchConfig { .. };
+    if !load_dll_config(cfg_path, cfg) {
+        write_stderr("clutch dll: failed to read config: ");
+        write_stderr(cfg_path);
+        write_stderr("\n");
+        return 1;
+    }
+    clutch::apply_env_overrides(cfg);
+
+    var goose_home: u8[>..] = [];
+    default_goose_home(goose_home);
+    var self_p: u8[>..] = [];
+    let _ = clutch_sys::self_exe(self_p);
+
+    let req_cc = if cli_cc.len > 0 { cli_cc } else { clutch::cfg_cc(cfg) };
     var tc = ResolvedToolchain { .. };
     var tc_err: u8[>..] = [];
-    if !resolve_toolchain(req_cc[..], goose_home[..], self_p[..], tc, tc_err) {
+    if !resolve_toolchain(req_cc, goose_home[..], self_p[..], tc, tc_err) {
         write_stderr("clutch dll: ");
         write_stderr(tc_err[..]);
         write_stderr("\n");
@@ -529,84 +557,13 @@ fn cmd_dll(args: const u8[:][:]) -> i32 {
     }
 
     if sub == "build" {
-        return ensure_dll_targets(cfg, tc, goose_home[..], self_p[..], filter_name[..], force, dll_debug);
+        return ensure_dll_targets(cfg, tc, goose_home[..], self_p[..], filter_name, force, dll_debug);
     }
-
     if sub == "status" {
-        if cfg.dlls.len == 0 {
-            write_stdout("no [[dll]] targets configured in clutch.toml\n");
-            return 0;
-        }
-        var cache_root: u8[>..] = [];
-        default_cache_root(goose_home[..], clutch::cfg_cache_dir(cfg), cache_root);
-        var goose_ver: u8[>..] = [];
-        probe_goose_version(goose_ver);
-        let hos = clutch_sys::host_os();
-        for idx in cfg.dlls.len {
-            let t .= cfg.dlls[idx];
-            if filter_name.len > 0 && t.name[..] != filter_name[..] { continue; }
-            var out_dll: u8[>..] = [];
-            resolve_dll_output_path(cfg, t, hos, out_dll);
-            var th: u8[>..] = [];
-            let ok_h = compute_dll_tree_hash(cfg, t, goose_ver[..], tc.cc_id[..], tc.abi_key[..], dll_debug, th);
-            var cur_stamp: u8[>..]     = [];
-            var status:    const u8[:] = "missing";
-            if ok_h {
-                var c_bin: u8[>..] = [];
-                c_bin.append(cache_root[..]);
-                c_bin.append("/dll/");
-                c_bin.append(t.name[..]);
-                c_bin.push('/');
-                c_bin.append(th[..]);
-                c_bin.append("/artifact.bin");
-                if file_exists(out_dll[..]) && read_local_stamp(out_dll[..], cur_stamp) && cur_stamp[..] == th[..] {
-                    status = "fresh";
-                } else if file_exists(c_bin[..]) {
-                    status = "cached";
-                } else {
-                    status = "stale";
-                }
-            }
-            var line: u8[>..] = [];
-            line.append(t.name[..]);
-            line.append("  ");
-            line.append(status);
-            line.append("  ");
-            line.append(out_dll[..]);
-            if ok_h {
-                line.append("  ");
-                line.append(th[..12]);
-            }
-            line.push('\n');
-            write_stdout(line[..]);
-        }
-        return 0;
+        return cmd_dll_status(cfg, tc, goose_home[..], filter_name, dll_debug);
     }
-
     if sub == "clean" {
-        var cache_root: u8[>..] = [];
-        default_cache_root(goose_home[..], clutch::cfg_cache_dir(cfg), cache_root);
-        let hos = clutch_sys::host_os();
-        for idx in cfg.dlls.len {
-            let t .= cfg.dlls[idx];
-            if filter_name.len > 0 && t.name[..] != filter_name[..] { continue; }
-            var out_dll: u8[>..] = [];
-            resolve_dll_output_path(cfg, t, hos, out_dll);
-            let _ = delete_file(out_dll[..]);
-            var sp: u8[>..] = [];
-            sp.append(out_dll[..]);
-            sp.append(".clutch-stamp");
-            let _ = delete_file(sp[..]);
-            var c_target: u8[>..] = [];
-            c_target.append(cache_root[..]);
-            c_target.append("/dll/");
-            c_target.append(t.name[..]);
-            if is_dir(c_target[..]) {
-                let _ = clutch_sys::remove_tree(c_target[..]);
-            }
-        }
-        write_stdout("dll artifacts cleaned\n");
-        return 0;
+        return cmd_dll_clean(cfg, goose_home[..], filter_name);
     }
 
     write_stderr("usage: clutch dll <build|status|clean> [name] [--force] [--dll-debug] [--cc <cc>]\n");

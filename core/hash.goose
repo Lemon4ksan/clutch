@@ -97,47 +97,42 @@ struct Sha256 {
 }
 
 fn sha256_init(s: Sha256&) {
-    s.state[0] = 0x6a09e667;
-    s.state[1] = 0xbb67ae85;
-    s.state[2] = 0x3c6ef372;
-    s.state[3] = 0xa54ff53a;
-    s.state[4] = 0x510e527f;
-    s.state[5] = 0x9b05688c;
-    s.state[6] = 0x1f83d9ab;
-    s.state[7] = 0x5be0cd19;
-    s.buf_len = 0;
-    s.total_bytes = 0;
+    s = Sha256 { .. };
 }
 
 fn sha256_update(s: Sha256&, data: const u8[:]) {
     guard data.len > 0 else { return; }
     s.total_bytes += data.len as u64;
-    var off: i64 = 0;
+    var rem = data;
 
-    if s.buf_len > 0 && s.buf_len < 64 {
-        let take = min(64 - s.buf_len, data.len);
+    let bl = s.buf_len;
+    if bl > 0 && bl < 64 {
+        var take = 64 - bl;
+        if take > rem.len { take = rem.len; }
         for i in take {
-            s.buf[s.buf_len + i] = data[i];
+            let idx = bl + i;
+            if idx < 64 {
+                s.buf[idx] = rem[i];
+            }
         }
-        s.buf_len += take;
-        off += take;
+        s.buf_len = bl + take;
+        rem = rem[take..];
         if s.buf_len == 64 {
             sha256_compress(s.state, s.buf[..]);
             s.buf_len = 0;
         }
     }
 
-    while off + 64 <= data.len {
-        sha256_compress(s.state, data[off..off + 64]);
-        off += 64;
+    while rem.len >= 64 {
+        sha256_compress(s.state, rem[..64]);
+        rem = rem[64..];
     }
 
-    let rem = data.len - off;
-    if rem > 0 && rem < 64 {
-        for i in rem {
-            s.buf[i] = data[off + i];
+    if rem.len > 0 && rem.len < 64 {
+        for i in rem.len {
+            s.buf[i] = rem[i];
         }
-        s.buf_len = rem;
+        s.buf_len = rem.len;
     }
 }
 
@@ -182,9 +177,10 @@ fn sha256(data: const u8[:]) -> u8[32] {
 }
 
 fn append_digest_hex<B>(digest: const u8[:], byte_count: i64, out: B&) {
-    let n = min(digest.len, byte_count);
-    for i in n {
-        let b = digest[i];
+    var n = byte_count;
+    if n > digest.len { n = digest.len; }
+    guard n > 0 else { return; }
+    for b in digest[..n] {
         out.push(hex_nibble(b >> 4));
         out.push(hex_nibble(b));
     }

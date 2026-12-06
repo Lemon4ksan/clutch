@@ -11,6 +11,7 @@ import core.hash;
 import core.config;
 import split.scanner;
 import split.canon;
+import split.spec_canon;
 import split.type_closure;
 import split.partition;
 import split.emit;

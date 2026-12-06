@@ -98,37 +98,38 @@ fn at_line_start(src: const u8[:], pos: i64) -> bool {
 }
 
 fn skip_c_quoted(src: const u8[:], pos: i64, limit: i64, quote: u8) -> i64 {
+    let lim = min(limit, src.len);
     var i = pos + 1;
-    while i >= 0 && i < limit {
+    while i >= 0 && i < lim {
         let c = src[i];
         if c == '\\' {
             i += 2;
             continue;
         }
-        if c == quote {
-            return i + 1;
-        }
+        if c == quote { return i + 1; }
         i++;
     }
-    return limit;
+    return lim;
 }
 
 fn skip_c_block_comment(src: const u8[:], pos: i64, limit: i64) -> i64 {
+    let lim = min(limit, src.len);
     var i = pos + 2;
-    while i >= 0 && i + 1 < limit {
-        if src[i] == '*' && src[i + 1] == '/' {
-            return i + 2;
-        }
+    while i >= 0 && i < lim {
+        let next = i + 1;
+        if next < 0 || next >= lim { break; }
+        if src[i] == '*' && src[next] == '/' { return i + 2; }
         i++;
     }
-    return limit;
+    return lim;
 }
 
 // Stops at the terminating `\n` (or `limit`), respecting `\` line continuations.
 fn skip_c_line_comment(src: const u8[:], pos: i64, limit: i64) -> i64 {
+    let lim = min(limit, src.len);
     var i = pos + 2;
     var last_non_cr: u8 = 0;
-    while i >= 0 && i < limit {
+    while i >= 0 && i < lim {
         let c = src[i];
         if c == '\n' {
             if last_non_cr == '\\' {
@@ -141,22 +142,24 @@ fn skip_c_line_comment(src: const u8[:], pos: i64, limit: i64) -> i64 {
         if c != '\r' { last_non_cr = c; }
         i++;
     }
-    return limit;
+    return lim;
 }
 
 // Scans a preprocessor directive starting at `#` (`pos`), returning `(line_end, next_pos)`.
 fn skip_pp_line(src: const u8[:], pos: i64, limit: i64) -> i64, i64 {
+    let lim = min(limit, src.len);
     var i = pos;
     var last_non_cr: u8 = 0;
-    while i >= 0 && i < limit {
+    while i >= 0 && i < lim {
         let c = src[i];
-        if c == '/' && i + 1 < limit && src[i + 1] == '*' {
-            i = skip_c_block_comment(src, i, limit);
+        let next = i + 1;
+        if c == '/' && next >= 0 && next < lim && src[next] == '*' {
+            i = skip_c_block_comment(src, i, lim);
             last_non_cr = ' ';
             continue;
         }
-        if c == '/' && i + 1 < limit && src[i + 1] == '/' {
-            i = skip_c_line_comment(src, i, limit);
+        if c == '/' && next >= 0 && next < lim && src[next] == '/' {
+            i = skip_c_line_comment(src, i, lim);
             continue;
         }
         if c == '\n' {
@@ -166,7 +169,7 @@ fn skip_pp_line(src: const u8[:], pos: i64, limit: i64) -> i64, i64 {
                 continue;
             }
             var le = i;
-            while le > pos && (src[le - 1] == '\r' || is_horiz_space(src[le - 1])) {
+            while le > pos && le > 0 && le <= lim && (src[le - 1] == '\r' || is_horiz_space(src[le - 1])) {
                 le--;
             }
             return le, i + 1;
@@ -174,21 +177,23 @@ fn skip_pp_line(src: const u8[:], pos: i64, limit: i64) -> i64, i64 {
         if c != '\r' { last_non_cr = c; }
         i++;
     }
-    var le = limit;
-    while le > pos && (src[le - 1] == '\r' || is_horiz_space(src[le - 1])) {
+    var le = lim;
+    while le > pos && le > 0 && le <= lim && (src[le - 1] == '\r' || is_horiz_space(src[le - 1])) {
         le--;
     }
-    return le, limit;
+    return le, lim;
 }
 
 // Skips C preprocessing numbers (`1ull`, `0xdeadbeef`, `3.14e-2f`) so suffixes never emit as idents.
 fn skip_pp_number(src: const u8[:], pos: i64, limit: i64) -> i64 {
+    let lim = min(limit, src.len);
     var i = pos;
-    if i >= 0 && i < limit && src[i] == '.' { i++; }
-    while i >= 0 && i < limit {
+    if i >= 0 && i < lim && src[i] == '.' { i++; }
+    while i >= 0 && i < lim {
         let c = src[i];
-        if (c == 'e' || c == 'E' || c == 'p' || c == 'P') && i + 1 < limit &&
-           (src[i + 1] == '+' || src[i + 1] == '-') {
+        let next = i + 1;
+        if (c == 'e' || c == 'E' || c == 'p' || c == 'P') && next >= 0 && next < lim &&
+           (src[next] == '+' || src[next] == '-') {
             i += 2;
             continue;
         }
@@ -202,15 +207,16 @@ fn skip_pp_number(src: const u8[:], pos: i64, limit: i64) -> i64 {
 }
 
 fn read_pp_directive_kw(src: const u8[:], hash_pos: i64, line_end: i64) -> Span {
+    let lim = min(line_end, src.len);
     var i = hash_pos + 1;
-    while i >= 0 && i < line_end && is_horiz_space(src[i]) {
+    while i >= 0 && i < lim && is_horiz_space(src[i]) {
         i++;
     }
-    guard i < line_end && is_c_ident_start(src[i]) else {
+    guard i >= 0 && i < lim && is_c_ident_start(src[i]) else {
         return Span { start: hash_pos, end: hash_pos };
     }
     let start = i;
-    while i >= 0 && i < line_end && is_c_ident_cont(src[i]) {
+    while i >= 0 && i < lim && is_c_ident_cont(src[i]) {
         i++;
     }
     return Span { start: start, end: i };
@@ -223,17 +229,19 @@ fn step_c_noncode(
     limit:   i64,
     skip_pp: bool,
 ) -> i64 {
-    guard pos >= 0 && pos < limit else { return pos; }
+    let lim = min(limit, src.len);
+    guard pos >= 0 && pos < lim else { return pos; }
     let c = src[pos];
     if c == '"' || c == '\'' {
-        return skip_c_quoted(src, pos, limit, c);
+        return skip_c_quoted(src, pos, lim, c);
     }
-    if c == '/' && pos + 1 < limit {
-        if src[pos + 1] == '*' { return skip_c_block_comment(src, pos, limit); }
-        if src[pos + 1] == '/' { return skip_c_line_comment(src, pos, limit); }
+    let next = pos + 1;
+    if c == '/' && next >= 0 && next < lim {
+        if src[next] == '*' { return skip_c_block_comment(src, pos, lim); }
+        if src[next] == '/' { return skip_c_line_comment(src, pos, lim); }
     }
     if skip_pp && c == '#' && at_line_start(src, pos) {
-        let _, next_p = skip_pp_line(src, pos, limit);
+        let _, next_p = skip_pp_line(src, pos, lim);
         return next_p;
     }
     return pos;
@@ -246,14 +254,16 @@ fn skip_trivia(
     limit:   i64,
     skip_pp: bool,
 ) -> i64 {
+    let lim = min(limit, src.len);
     var i = pos;
-    while i >= 0 && i < limit {
-        if is_ascii_space(src[i]) {
+    while i >= 0 && i < lim {
+        let c = src[i];
+        if is_ascii_space(c) {
             i++;
             continue;
         }
-        let np = step_c_noncode(src, i, limit, skip_pp);
-        if np != i && src[i] != '"' && src[i] != '\'' {
+        let np = step_c_noncode(src, i, lim, skip_pp);
+        if np != i && c != '"' && c != '\'' {
             i = np;
             continue;
         }
@@ -320,11 +330,12 @@ fn is_goose_c(head: const u8[:]) -> bool {
 }
 
 fn advance_past_newline(src: const u8[:], pos: i64, limit: i64) -> i64 {
+    let lim = min(limit, src.len);
     var i = pos;
-    while i >= 0 && i < limit && src[i] != '\n' {
+    while i >= 0 && i < lim && src[i] != '\n' {
         i++;
     }
-    if i < limit { i++; }
+    if i < lim { i++; }
     return i;
 }
 
@@ -343,16 +354,21 @@ fn find_line_marker(
         i = advance_past_newline(src, i, limit);
     }
     while i >= 0 && i <= limit - marker.len {
-        if src[i] == marker[0] && src[i..i + marker.len] == marker {
-            var after = i + marker.len;
+        let end_i = i + marker.len;
+        if end_i < i || end_i > limit { break; }
+        if src[i] == marker[0] && src[i..end_i] == marker {
+            var after = end_i;
             while after >= 0 && after < limit && is_horiz_space(src[after]) {
                 after++;
             }
             if after == limit { return i, limit; }
-            if src[after] == '\r' && after + 1 < limit && src[after + 1] == '\n' {
-                return i, after + 2;
+            if after >= 0 && after < limit {
+                let next = after + 1;
+                if src[after] == '\r' && next >= 0 && next < limit && src[next] == '\n' {
+                    return i, after + 2;
+                }
+                if src[after] == '\n' { return i, after + 1; }
             }
-            if src[after] == '\n' { return i, after + 1; }
         }
         i = advance_past_newline(src, i, limit);
     }
@@ -374,7 +390,9 @@ fn find_line_prefix(
         i = advance_past_newline(src, i, limit);
     }
     while i >= 0 && i <= limit - prefix.len {
-        if src[i] == prefix[0] && src[i..i + prefix.len] == prefix {
+        let end_i = i + prefix.len;
+        if end_i < i || end_i > limit { break; }
+        if src[i] == prefix[0] && src[i..end_i] == prefix {
             return i;
         }
         i = advance_past_newline(src, i, limit);
@@ -404,14 +422,15 @@ fn find_banner_pos(
 
 // Extracts the non-comment value token on a `#define NAME [VAL]` line; returns true if defined and non-"0".
 fn define_is_nonzero(src: const u8[:], val_start: i64, line_end: i64) -> bool {
-    var i = skip_trivia(src, val_start, line_end, false);
-    if i >= line_end { return true; }
+    let lim = min(line_end, src.len);
+    let i = skip_trivia(src, val_start, lim, false);
+    if i < 0 || i >= lim { return true; }
     var val_end = i;
-    while val_end >= 0 && val_end < line_end {
+    while val_end >= i && val_end < lim {
         let c = src[val_end];
         if is_ascii_space(c) { break; }
-        if c == '/' && val_end + 1 < line_end &&
-           (src[val_end + 1] == '*' || src[val_end + 1] == '/') {
+        let next = val_end + 1;
+        if c == '/' && next >= 0 && next < lim && (src[next] == '*' || src[next] == '/') {
             break;
         }
         val_end++;
@@ -425,11 +444,12 @@ fn scan_preamble_flags(
     end:   i64,
     out:   ParsedC&,
 ) -> bool {
+    let lim = min(end, src.len);
     var has_separate = false;
     var i = start;
-    while i >= 0 && i < end {
+    while i >= 0 && i < lim {
         if src[i] == '#' && at_line_start(src, i) {
-            let le, next_p = skip_pp_line(src, i, end);
+            let le, next_p = skip_pp_line(src, i, lim);
             let kw = read_pp_directive_kw(src, i, le);
             if span_slice(src, kw) == "define" {
                 var p = kw.end;
@@ -446,7 +466,7 @@ fn scan_preamble_flags(
             i = next_p;
             continue;
         }
-        i = advance_past_newline(src, i, end);
+        i = advance_past_newline(src, i, lim);
     }
     return has_separate;
 }
@@ -458,6 +478,7 @@ fn scan_decl_end(
     limit:            i64,
     stop_on_fn_brace: bool,
 ) -> i64, i64, bool, bool {
+    let lim = min(limit, src.len);
     var i = pos;
     var brace_d: i64 = 0;
     var paren_d: i64 = 0;
@@ -465,8 +486,8 @@ fn scan_decl_end(
     var eq_pos:  i64 = -1;
     var has_init_brace = false;
 
-    while i >= 0 && i < limit {
-        let np = step_c_noncode(src, i, limit, true);
+    while i >= 0 && i < lim {
+        let np = step_c_noncode(src, i, lim, true);
         if np != i {
             i = np;
             continue;
@@ -506,10 +527,11 @@ fn skip_balanced(
     open_ch:  u8,
     close_ch: u8,
 ) -> i64 {
+    let lim = min(limit, src.len);
     var i = pos + 1;
     var depth: i64 = 1;
-    while i >= 0 && i < limit {
-        let np = step_c_noncode(src, i, limit, true);
+    while i >= 0 && i < lim {
+        let np = step_c_noncode(src, i, lim, true);
         if np != i {
             i = np;
             continue;
@@ -523,7 +545,7 @@ fn skip_balanced(
         }
         i++;
     }
-    return limit;
+    return lim;
 }
 
 // Returns the last top-level identifier in `[start .. end)`, skipping nested `{}`, `()`, `[]` and optional `GS_ALIGN1`.
@@ -533,10 +555,11 @@ fn last_top_ident(
     end:          i64,
     ignore_align: bool,
 ) -> Span {
+    let lim = min(end, src.len);
     var last = Span { start: start, end: start };
     var i = start;
-    while i >= 0 && i < end {
-        let np = step_c_noncode(src, i, end, true);
+    while i >= 0 && i < lim {
+        let np = step_c_noncode(src, i, lim, true);
         if np != i {
             i = np;
             continue;
@@ -545,17 +568,17 @@ fn last_top_ident(
         if is_ascii_space(c) {
             i++;
         } else if c == '{' {
-            i = skip_balanced(src, i, end, '{', '}');
+            i = skip_balanced(src, i, lim, '{', '}');
         } else if c == '(' {
-            i = skip_balanced(src, i, end, '(', ')');
+            i = skip_balanced(src, i, lim, '(', ')');
         } else if c == '[' {
-            i = skip_balanced(src, i, end, '[', ']');
+            i = skip_balanced(src, i, lim, '[', ']');
         } else if is_ascii_digit(c) {
-            i = skip_pp_number(src, i, end);
+            i = skip_pp_number(src, i, lim);
         } else if is_c_ident_start(c) {
             let id_start = i;
             i++;
-            while i >= 0 && i < end && is_c_ident_cont(src[i]) {
+            while i >= 0 && i < lim && is_c_ident_cont(src[i]) {
                 i++;
             }
             let cand = Span { start: id_start, end: i };
@@ -570,16 +593,17 @@ fn last_top_ident(
 }
 
 fn extract_tdecl_name(src: const u8[:], decl_start: i64, decl_end: i64) -> Span {
+    let lim = min(decl_end, src.len);
     var p = decl_start;
-    let kw = next_c_ident(src, p, decl_end);
+    let kw = next_c_ident(src, p, lim);
     let kws = span_slice(src, kw);
     if kws == "typedef" {
-        return last_top_ident(src, decl_start, decl_end, true);
+        return last_top_ident(src, decl_start, lim, true);
     }
     if kws == "struct" || kws == "union" || kws == "enum" {
-        p = skip_trivia(src, p, decl_end, true);
-        if p < decl_end && is_c_ident_start(src[p]) {
-            return next_c_ident(src, p, decl_end);
+        p = skip_trivia(src, p, lim, true);
+        if p >= 0 && p < lim && is_c_ident_start(src[p]) {
+            return next_c_ident(src, p, lim);
         }
     }
     return Span { start: decl_start, end: decl_start };
@@ -587,13 +611,14 @@ fn extract_tdecl_name(src: const u8[:], decl_start: i64, decl_end: i64) -> Span 
 
 // Extracts the function name and parameter-list `(` position from a signature header `[start .. end)`.
 fn extract_fn_name_and_paren(src: const u8[:], start: i64, end: i64) -> Span, i64 {
+    let lim = min(end, src.len);
     var last_id = Span { start: start, end: start };
     var cand_name = Span { start: start, end: start };
-    var cand_paren: i64 = end;
+    var cand_paren: i64 = lim;
     var i = start;
 
-    while i >= 0 && i < end {
-        let np = step_c_noncode(src, i, end, true);
+    while i >= 0 && i < lim {
+        let np = step_c_noncode(src, i, lim, true);
         if np != i {
             i = np;
             continue;
@@ -608,13 +633,13 @@ fn extract_fn_name_and_paren(src: const u8[:], start: i64, end: i64) -> Span, i6
                 cand_name = last_id;
                 cand_paren = i;
             }
-            i = skip_balanced(src, i, end, '(', ')');
+            i = skip_balanced(src, i, lim, '(', ')');
         } else if is_ascii_digit(c) {
-            i = skip_pp_number(src, i, end);
+            i = skip_pp_number(src, i, lim);
         } else if is_c_ident_start(c) {
             let s = i;
             i++;
-            while i >= 0 && i < end && is_c_ident_cont(src[i]) {
+            while i >= 0 && i < lim && is_c_ident_cont(src[i]) {
                 i++;
             }
             last_id = Span { start: s, end: i };
@@ -627,26 +652,27 @@ fn extract_fn_name_and_paren(src: const u8[:], start: i64, end: i64) -> Span, i6
 
 // Extracts `foo` from a top-level `(*foo)` declarator in `static <ret> (*foo)(<params>);`.
 fn extract_fn_ptr_name(src: const u8[:], start: i64, end: i64) -> Span {
+    let lim = min(end, src.len);
     var i = start;
-    while i >= 0 && i < end {
-        let np = step_c_noncode(src, i, end, true);
+    while i >= 0 && i < lim {
+        let np = step_c_noncode(src, i, lim, true);
         if np != i {
             i = np;
             continue;
         }
         if src[i] == '(' {
-            var p = skip_trivia(src, i + 1, end, true);
-            if p < end && src[p] == '*' {
-                p = skip_trivia(src, p + 1, end, true);
-                if p < end && is_c_ident_start(src[p]) {
-                    let id = next_c_ident(src, p, end);
-                    let after = skip_trivia(src, p, end, true);
-                    if after < end && src[after] == ')' {
+            var p = skip_trivia(src, i + 1, lim, true);
+            if p >= 0 && p < lim && src[p] == '*' {
+                p = skip_trivia(src, p + 1, lim, true);
+                if p >= 0 && p < lim && is_c_ident_start(src[p]) {
+                    let id = next_c_ident(src, p, lim);
+                    let after = skip_trivia(src, p, lim, true);
+                    if after >= 0 && after < lim && src[after] == ')' {
                         return id;
                     }
                 }
             }
-            i = skip_balanced(src, i, end, '(', ')');
+            i = skip_balanced(src, i, lim, '(', ')');
             continue;
         }
         i++;
@@ -661,17 +687,11 @@ fn scan_header_flags(src: const u8[:], start: i64, end: i64) -> i32 {
         let id = next_c_ident(src, p, end);
         if id.end <= id.start { break; }
         let s = span_slice(src, id);
-        if s == "static" {
-            flags = flags | FLAG_STATIC;
-        } else if s == "GS_INLINE" {
-            flags = flags | FLAG_GS_INLINE;
-        } else if s == "GS_NOINLINE" {
-            flags = flags | FLAG_GS_NOINLINE;
-        } else if s == "GS_TLS" {
-            flags = flags | FLAG_TLS;
-        } else if s == "dllexport" {
-            flags = flags | FLAG_DLLEXPORT;
-        }
+        if s == "static" { flags |= FLAG_STATIC; }
+        else if s == "GS_INLINE" { flags |= FLAG_GS_INLINE; }
+        else if s == "GS_NOINLINE" { flags |= FLAG_GS_NOINLINE; }
+        else if s == "GS_TLS" { flags |= FLAG_TLS; }
+        else if s == "dllexport" { flags |= FLAG_DLLEXPORT; }
     }
     return flags;
 }
@@ -684,6 +704,10 @@ fn has_ident(src: const u8[:], start: i64, end: i64, target: const u8[:]) -> boo
         if span_slice(src, id) == target { return true; }
     }
     return false;
+}
+
+fn push_decl(dst: DeclItem[>..]&, start: i64, end: i64, name: Span, kind: i32, flags: i32) {
+    dst.push(DeclItem { span: Span { start: start, end: end }, name: name, kind: kind, flags: flags, .. });
 }
 
 fn parse_types_section(src: const u8[:], start: i64, end: i64, out: ParsedC&) {
@@ -701,23 +725,9 @@ fn parse_types_section(src: const u8[:], start: i64, end: i64, out: ParsedC&) {
         let first_id = next_c_ident(src, p, decl_end);
         if span_slice(src, first_id) == "static" {
             let head_end = if eq_pos >= 0 { eq_pos } else { decl_end };
-            let name_sp = last_top_ident(src, decl_start, head_end, false);
-            out.pdata.push(DeclItem {
-                span:     Span { start: decl_start, end: decl_end },
-                name:     name_sp,
-                kind:     DECL_PDATA,
-                flags:    FLAG_STATIC,
-                line_dir: Span { .. },
-            });
+            push_decl(out.pdata, decl_start, decl_end, last_top_ident(src, decl_start, head_end, false), DECL_PDATA, FLAG_STATIC);
         } else {
-            let name_sp = extract_tdecl_name(src, decl_start, decl_end);
-            out.tdecls.push(DeclItem {
-                span:     Span { start: decl_start, end: decl_end },
-                name:     name_sp,
-                kind:     DECL_TDECL,
-                flags:    0,
-                line_dir: Span { .. },
-            });
+            push_decl(out.tdecls, decl_start, decl_end, extract_tdecl_name(src, decl_start, decl_end), DECL_TDECL, 0);
         }
         pos = decl_end;
     }
@@ -732,13 +742,14 @@ fn extend_globals_block(out: ParsedC&, start: i64, end: i64) {
 }
 
 fn parse_data_section(src: const u8[:], start: i64, end: i64, out: ParsedC&) {
+    let lim = min(end, src.len);
     var pos = start;
-    while pos >= 0 && pos < end {
-        pos = skip_trivia(src, pos, end, false);
-        if pos >= end { break; }
+    while pos >= 0 && pos < lim {
+        pos = skip_trivia(src, pos, lim, false);
+        if pos < 0 || pos >= lim { break; }
 
         if src[pos] == '#' && at_line_start(src, pos) {
-            let le, next_p = skip_pp_line(src, pos, end);
+            let le, next_p = skip_pp_line(src, pos, lim);
             let kw = read_pp_directive_kw(src, pos, le);
             if span_slice(src, kw) == "define" {
                 var p = kw.end;
@@ -785,13 +796,7 @@ fn parse_data_section(src: const u8[:], start: i64, end: i64, out: ParsedC&) {
             extend_globals_block(out, decl_start, decl_end);
         }
 
-        out.data_items.push(DeclItem {
-            span:     Span { start: decl_start, end: decl_end },
-            name:     name_sp,
-            kind:     kind,
-            flags:    flags,
-            line_dir: Span { .. },
-        });
+        push_decl(out.data_items, decl_start, decl_end, name_sp, kind, flags);
         pos = decl_end;
     }
 }
@@ -809,54 +814,26 @@ fn parse_ext_section(src: const u8[:], start: i64, end: i64, out: ParsedC&) {
         if is_brace {
             let decl_end = skip_balanced(src, term_pos, end, '{', '}');
             let name_sp, paren_pos = extract_fn_name_and_paren(src, decl_start, term_pos);
-            let flags = scan_header_flags(src, decl_start, paren_pos);
-            out.ext_items.push(DeclItem {
-                span:     Span { start: decl_start, end: decl_end },
-                name:     name_sp,
-                kind:     DECL_DL_CALL,
-                flags:    flags,
-                line_dir: Span { .. },
-            });
+            push_decl(out.ext_items, decl_start, decl_end, name_sp, DECL_DL_CALL, scan_header_flags(src, decl_start, paren_pos));
             pos = decl_end;
             continue;
         }
 
         let decl_end = term_pos + 1;
         if eq_pos >= 0 {
-            let name_sp = last_top_ident(src, decl_start, eq_pos, false);
-            let flags = scan_header_flags(src, decl_start, eq_pos);
-            out.ext_items.push(DeclItem {
-                span:     Span { start: decl_start, end: decl_end },
-                name:     name_sp,
-                kind:     DECL_DL_TABLE,
-                flags:    flags,
-                line_dir: Span { .. },
-            });
+            push_decl(out.ext_items, decl_start, decl_end, last_top_ident(src, decl_start, eq_pos, false), DECL_DL_TABLE, scan_header_flags(src, decl_start, eq_pos));
         } else {
             let ptr_name = extract_fn_ptr_name(src, decl_start, decl_end);
             if ptr_name.end > ptr_name.start {
                 let flags = scan_header_flags(src, decl_start, ptr_name.start);
                 if (flags & FLAG_STATIC) != 0 && starts_with(span_slice(src, ptr_name), "gs_dl") {
-                    out.ext_items.push(DeclItem {
-                        span:     Span { start: decl_start, end: decl_end },
-                        name:     ptr_name,
-                        kind:     DECL_DL_PTR,
-                        flags:    flags,
-                        line_dir: Span { .. },
-                    });
+                    push_decl(out.ext_items, decl_start, decl_end, ptr_name, DECL_DL_PTR, flags);
                     pos = decl_end;
                     continue;
                 }
             }
             let name_sp, paren_pos = extract_fn_name_and_paren(src, decl_start, decl_end);
-            let flags = scan_header_flags(src, decl_start, paren_pos);
-            out.ext_items.push(DeclItem {
-                span:     Span { start: decl_start, end: decl_end },
-                name:     name_sp,
-                kind:     DECL_EXT_PROTO,
-                flags:    flags,
-                line_dir: Span { .. },
-            });
+            push_decl(out.ext_items, decl_start, decl_end, name_sp, DECL_EXT_PROTO, scan_header_flags(src, decl_start, paren_pos));
         }
         pos = decl_end;
     }
@@ -874,14 +851,7 @@ fn parse_protos_section(src: const u8[:], start: i64, end: i64, out: ParsedC&) {
         let decl_end = semi + 1;
 
         let name_sp, paren_pos = extract_fn_name_and_paren(src, decl_start, decl_end);
-        let flags = scan_header_flags(src, decl_start, paren_pos);
-        out.protos.push(DeclItem {
-            span:     Span { start: decl_start, end: decl_end },
-            name:     name_sp,
-            kind:     DECL_PROTO,
-            flags:    flags,
-            line_dir: Span { .. },
-        });
+        push_decl(out.protos, decl_start, decl_end, name_sp, DECL_PROTO, scan_header_flags(src, decl_start, paren_pos));
         pos = decl_end;
     }
 }
@@ -909,19 +879,20 @@ fn scan_fn_body(
     limit:       i64,
     active_line: Span&,
 ) -> i64 {
+    let lim = min(limit, src.len);
     var i = open_brace + 1;
     var depth: i64 = 1;
-    while i >= 0 && i < limit {
+    while i >= 0 && i < lim {
         let c = src[i];
         if c == '#' && at_line_start(src, i) {
-            let le, next_p = skip_pp_line(src, i, limit);
+            let le, next_p = skip_pp_line(src, i, lim);
             if span_slice(src, read_pp_directive_kw(src, i, le)) == "line" {
                 active_line = Span { start: i, end: le };
             }
             i = next_p;
             continue;
         }
-        let np = step_c_noncode(src, i, limit, false);
+        let np = step_c_noncode(src, i, lim, false);
         if np != i {
             i = np;
             continue;
@@ -934,7 +905,7 @@ fn scan_fn_body(
         }
         i++;
     }
-    return limit;
+    return lim;
 }
 
 // Scans from after an opening `#if*` line to its matching `#endif`, returning `(endif_line_start, endif_line_end, next_pos)`.
@@ -944,11 +915,12 @@ fn scan_to_matching_endif(
     limit:       i64,
     active_line: Span&,
 ) -> i64, i64, i64 {
+    let lim = min(limit, src.len);
     var i = pos;
     var pp_depth: i64 = 1;
-    while i >= 0 && i < limit {
+    while i >= 0 && i < lim {
         if src[i] == '#' && at_line_start(src, i) {
-            let le, next_p = skip_pp_line(src, i, limit);
+            let le, next_p = skip_pp_line(src, i, lim);
             let kws = span_slice(src, read_pp_directive_kw(src, i, le));
             if kws == "if" || kws == "ifdef" || kws == "ifndef" {
                 pp_depth++;
@@ -961,14 +933,14 @@ fn scan_to_matching_endif(
             i = next_p;
             continue;
         }
-        let np = step_c_noncode(src, i, limit, false);
+        let np = step_c_noncode(src, i, lim, false);
         if np != i {
             i = np;
             continue;
         }
         i++;
     }
-    return limit, limit, limit;
+    return lim, lim, lim;
 }
 
 // Parses a single function header+body in `[pos .. limit)`, returning `(header_start, open_brace, fn_end, name, flags)`.
@@ -978,19 +950,20 @@ fn parse_one_fn(
     limit:       i64,
     active_line: Span&,
 ) -> i64, i64, i64, Span, i32 {
+    let lim = min(limit, src.len);
     var i = pos;
     var paren_d: i64 = 0;
-    while i >= 0 && i < limit {
+    while i >= 0 && i < lim {
         let c = src[i];
         if c == '#' && at_line_start(src, i) {
-            let le, next_p = skip_pp_line(src, i, limit);
+            let le, next_p = skip_pp_line(src, i, lim);
             if span_slice(src, read_pp_directive_kw(src, i, le)) == "line" {
                 active_line = Span { start: i, end: le };
             }
             i = next_p;
             continue;
         }
-        let np = step_c_noncode(src, i, limit, false);
+        let np = step_c_noncode(src, i, lim, false);
         if np != i {
             i = np;
             continue;
@@ -1002,14 +975,14 @@ fn parse_one_fn(
         } else if c == '{' && paren_d == 0 {
             let name_sp, paren_pos = extract_fn_name_and_paren(src, pos, i);
             let flags = scan_header_flags(src, pos, paren_pos);
-            let fn_end = scan_fn_body(src, i, limit, active_line);
+            let fn_end = scan_fn_body(src, i, lim, active_line);
             return pos, i, fn_end, name_sp, flags;
         } else if c == ';' && paren_d == 0 {
             return pos, -1, i + 1, Span { .. }, 0;
         }
         i++;
     }
-    return pos, -1, limit, Span { .. }, 0;
+    return pos, -1, lim, Span { .. }, 0;
 }
 
 // Inspects functions inside `[inner_start .. inner_end)`, returning `(count, last_name, last_flags)`.
@@ -1039,14 +1012,6 @@ fn inspect_fns_in_block(
     return count, last_name, last_flags;
 }
 
-fn all_digits(s: const u8[:]) -> bool {
-    guard s.len > 0 else { return false; }
-    for c in s {
-        if !is_ascii_digit(c) { return false; }
-    }
-    return true;
-}
-
 // Extracts the base function stem from `<base>_simd<N>[_<M>]` or `<base>_v<N>`, or empty if none.
 fn simd_variant_stem(name: const u8[:]) -> const u8[:] {
     var search_from: i64 = 1;
@@ -1054,20 +1019,29 @@ fn simd_variant_stem(name: const u8[:]) -> const u8[:] {
         let rel = index_of(name[search_from..], "_simd");
         if rel < 0 { break; }
         let simd_pos = search_from + rel;
-        let tail = name[simd_pos + 5..];
+        let tail_start = simd_pos + 5;
+        if simd_pos < 0 || simd_pos > name.len || tail_start < 0 || tail_start > name.len { break; }
+        let tail = name[tail_start..];
         var d_end: i64 = 0;
         while d_end >= 0 && d_end < tail.len && is_ascii_digit(tail[d_end]) {
             d_end++;
         }
-        if d_end > 0 &&
-           (d_end == tail.len || (tail[d_end] == '_' && all_digits(tail[d_end + 1..]))) {
-            return name[..simd_pos];
+        if d_end > 0 {
+            if d_end == tail.len { return name[..simd_pos]; }
+            let after_us = d_end + 1;
+            if d_end < tail.len && tail[d_end] == '_' && after_us > 0 && after_us <= tail.len &&
+               is_all_ascii_digits(tail[after_us..]) {
+                return name[..simd_pos];
+            }
         }
         search_from = simd_pos + 1;
     }
     let v_pos = last_index_of_byte(name, 'v');
-    if v_pos > 1 && name[v_pos - 1] == '_' && all_digits(name[v_pos + 1..]) {
-        return name[..v_pos - 1];
+    let v_prev = v_pos - 1;
+    let v_next = v_pos + 1;
+    if v_pos > 1 && v_prev >= 0 && v_prev < name.len && v_next > 0 && v_next <= name.len &&
+       name[v_prev] == '_' && is_all_ascii_digits(name[v_next..]) {
+        return name[..v_prev];
     }
     return name[name.len..];
 }
@@ -1089,27 +1063,35 @@ fn is_simd_dispatcher(
            has_ident(src, body_start, body_end, vname);
 }
 
-fn emit_pending_simd(
-    src:     const u8[:],
-    start:   i64,
-    end:     i64,
-    variant: Span,
-    flags:   i32,
-    line:    Span,
-    out:     ParsedC&,
-) {
-    guard start >= 0 && variant.end > variant.start else { return; }
-    let sflags = flags | FLAG_SIMD;
+fn push_code_fn(src: const u8[:], start: i64, end: i64, name: Span, flags: i32, line: Span, out: ParsedC&) {
     out.fns.push(DeclItem {
         span:     Span { start: start, end: end },
-        name:     variant,
-        kind:     classify_code_fn(src, variant, sflags),
-        flags:    sflags,
+        name:     name,
+        kind:     classify_code_fn(src, name, flags),
+        flags:    flags,
         line_dir: line,
     });
 }
 
+fn flush_pending_simd(
+    src:     const u8[:],
+    start:   i64&,
+    end:     i64,
+    variant: Span&,
+    flags:   i32&,
+    line:    Span,
+    out:     ParsedC&,
+) {
+    if start >= 0 && variant.end > variant.start {
+        push_code_fn(src, start, end, variant, flags | FLAG_SIMD, line, out);
+    }
+    start = -1;
+    variant = Span { .. };
+    flags = 0;
+}
+
 fn parse_code_section(src: const u8[:], start: i64, end: i64, out: ParsedC&) {
+    let lim = min(end, src.len);
     var active_line = Span { .. };
     var pending_simd_start: i64 = -1;
     var pending_simd_end:   i64 = -1;
@@ -1122,12 +1104,12 @@ fn parse_code_section(src: const u8[:], start: i64, end: i64, out: ParsedC&) {
     var pending_exp_dllexport = false;
 
     var pos = start;
-    while pos >= 0 && pos < end {
-        pos = skip_trivia(src, pos, end, false);
-        if pos >= end { break; }
+    while pos >= 0 && pos < lim {
+        pos = skip_trivia(src, pos, lim, false);
+        if pos < 0 || pos >= lim { break; }
 
         if src[pos] == '#' && at_line_start(src, pos) {
-            let le, next_p = skip_pp_line(src, pos, end);
+            let le, next_p = skip_pp_line(src, pos, lim);
             let kw = read_pp_directive_kw(src, pos, le);
             let kws = span_slice(src, kw);
 
@@ -1159,19 +1141,9 @@ fn parse_code_section(src: const u8[:], start: i64, end: i64, out: ParsedC&) {
                     let can_chain = pending_simd_start >= 0 && cnt > 0 && pstem.len > 0 &&
                                     pstem == vstem;
                     if !can_chain {
-                        emit_pending_simd(
-                            src,
-                            pending_simd_start,
-                            pending_simd_end,
-                            pending_simd_variant,
-                            pending_simd_flags,
-                            pending_simd_line,
-                            out,
-                        );
+                        flush_pending_simd(src, pending_simd_start, pending_simd_end, pending_simd_variant, pending_simd_flags, pending_simd_line, out);
                         pending_simd_start = pos;
                         pending_simd_line = unit_line;
-                        pending_simd_variant = Span { .. };
-                        pending_simd_flags = 0;
                     }
                     pending_simd_end = endif_end;
                     if cnt > 0 {
@@ -1199,18 +1171,7 @@ fn parse_code_section(src: const u8[:], start: i64, end: i64, out: ParsedC&) {
                     continue;
                 }
 
-                emit_pending_simd(
-                    src,
-                    pending_simd_start,
-                    pending_simd_end,
-                    pending_simd_variant,
-                    pending_simd_flags,
-                    pending_simd_line,
-                    out,
-                );
-                pending_simd_start = -1;
-                pending_simd_variant = Span { .. };
-                pending_simd_flags = 0;
+                flush_pending_simd(src, pending_simd_start, pending_simd_end, pending_simd_variant, pending_simd_flags, pending_simd_line, out);
 
                 if cnt == 1 {
                     var eff_start = pos;
@@ -1223,30 +1184,16 @@ fn parse_code_section(src: const u8[:], start: i64, end: i64, out: ParsedC&) {
                         pending_exp_start = -1;
                         pending_exp_dllexport = false;
                     }
-                    out.fns.push(DeclItem {
-                        span:     Span { start: eff_start, end: endif_end },
-                        name:     in_name,
-                        kind:     classify_code_fn(src, in_name, eff_flags),
-                        flags:    eff_flags,
-                        line_dir: eff_line,
-                    });
+                    push_code_fn(src, eff_start, endif_end, in_name, eff_flags, eff_line, out);
                 } else {
                     var ip = next_p;
                     var tmp_line = unit_line;
                     while ip >= 0 && ip < endif_start {
                         ip = skip_trivia(src, ip, endif_start, true);
                         if ip >= endif_start { break; }
-                        let hs, ob, fe, fn_sp, fflags = parse_one_fn(
-                            src, ip, endif_start, tmp_line,
-                        );
+                        let hs, ob, fe, fn_sp, fflags = parse_one_fn(src, ip, endif_start, tmp_line);
                         if ob >= 0 && fn_sp.end > fn_sp.start {
-                            out.fns.push(DeclItem {
-                                span:     Span { start: hs, end: fe },
-                                name:     fn_sp,
-                                kind:     classify_code_fn(src, fn_sp, fflags),
-                                flags:    fflags,
-                                line_dir: unit_line,
-                            });
+                            push_code_fn(src, hs, fe, fn_sp, fflags, unit_line, out);
                         }
                         if fe <= ip { break; }
                         ip = fe;
@@ -1287,14 +1234,7 @@ fn parse_code_section(src: const u8[:], start: i64, end: i64, out: ParsedC&) {
                     unit_line = pending_exp_line;
                 }
                 if unit_line.end <= unit_line.start { unit_line = fn_line; }
-                eff_flags = eff_flags | FLAG_SIMD;
-                out.fns.push(DeclItem {
-                    span:     Span { start: unit_start, end: fn_end },
-                    name:     fn_name,
-                    kind:     classify_code_fn(src, fn_name, eff_flags),
-                    flags:    eff_flags,
-                    line_dir: unit_line,
-                });
+                push_code_fn(src, unit_start, fn_end, fn_name, eff_flags | FLAG_SIMD, unit_line, out);
                 pending_simd_start = -1;
                 pending_simd_variant = Span { .. };
                 pending_simd_flags = 0;
@@ -1304,18 +1244,7 @@ fn parse_code_section(src: const u8[:], start: i64, end: i64, out: ParsedC&) {
                 continue;
             }
 
-            emit_pending_simd(
-                src,
-                pending_simd_start,
-                pending_simd_end,
-                pending_simd_variant,
-                pending_simd_flags,
-                pending_simd_line,
-                out,
-            );
-            pending_simd_start = -1;
-            pending_simd_variant = Span { .. };
-            pending_simd_flags = 0;
+            flush_pending_simd(src, pending_simd_start, pending_simd_end, pending_simd_variant, pending_simd_flags, pending_simd_line, out);
         }
 
         var unit_start = hdr_start;
@@ -1328,25 +1257,11 @@ fn parse_code_section(src: const u8[:], start: i64, end: i64, out: ParsedC&) {
             pending_exp_start = -1;
             pending_exp_dllexport = false;
         }
-        out.fns.push(DeclItem {
-            span:     Span { start: unit_start, end: fn_end },
-            name:     fn_name,
-            kind:     classify_code_fn(src, fn_name, eff_flags),
-            flags:    eff_flags,
-            line_dir: unit_line,
-        });
+        push_code_fn(src, unit_start, fn_end, fn_name, eff_flags, unit_line, out);
         pos = fn_end;
     }
 
-    emit_pending_simd(
-        src,
-        pending_simd_start,
-        pending_simd_end,
-        pending_simd_variant,
-        pending_simd_flags,
-        pending_simd_line,
-        out,
-    );
+    flush_pending_simd(src, pending_simd_start, pending_simd_end, pending_simd_variant, pending_simd_flags, pending_simd_line, out);
 }
 
 fn reset_parsed_c(out: ParsedC&) {

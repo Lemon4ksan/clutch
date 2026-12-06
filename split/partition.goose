@@ -59,7 +59,9 @@ fn extract_namespace(cname: const u8[:]) -> const u8[:] {
     // Strip optional trailing `_<digits>` uniqueness suffix.
     var stem = cname;
     let last_us = last_index_of_byte(stem, '_');
-    if last_us > 0 && last_us + 1 < stem.len && is_all_ascii_digits(stem[last_us + 1..]) {
+    let after_us = last_us + 1;
+    if last_us > 0 && last_us < stem.len && after_us > 0 && after_us < stem.len &&
+        is_all_ascii_digits(stem[after_us..]) {
         stem = stem[..last_us];
     }
     // Strip optional `_er` early-return suffix (e.g. `ns_fn_g5_er`).
@@ -68,12 +70,13 @@ fn extract_namespace(cname: const u8[:]) -> const u8[:] {
     }
     // Locate trailing `_g<digits>`.
     let g_us = last_index_of_byte(stem, '_');
-    if g_us > 0 && g_us + 2 < stem.len && stem[g_us + 1] == 'g' {
-        let num_slice = stem[g_us + 2..];
-        let n_u, ok = parse_u64_exact(num_slice);
+    let g_pos = g_us + 1;
+    let d_pos = g_us + 2;
+    if g_us > 0 && g_pos > 0 && g_pos < stem.len && d_pos > 0 && d_pos < stem.len && stem[g_pos] == 'g' {
+        let n_u, ok = parse_u64_exact(stem[d_pos..]);
         if ok && n_u > 0 && n_u < (g_us as u64) {
             let n = n_u as i64;
-            if stem[n] == '_' {
+            if n > 0 && n < stem.len && stem[n] == '_' {
                 return stem[..n];
             }
         }
@@ -84,17 +87,10 @@ fn extract_namespace(cname: const u8[:]) -> const u8[:] {
 // Returns the canonical base function name before Goose's `_<n>` uniqueness suffix (for bloat grouping).
 fn base_spec_name(cname: const u8[:]) -> const u8[:] {
     let last_us = last_index_of_byte(cname, '_');
-    if last_us > 0 && last_us + 1 < cname.len {
-        var all_d = true;
-        for i in last_us + 1..cname.len {
-            if !is_ascii_digit(cname[i]) {
-                all_d = false;
-                break;
-            }
-        }
-        if all_d {
-            return cname[..last_us];
-        }
+    let after_us = last_us + 1;
+    if last_us > 0 && last_us < cname.len && after_us > 0 && after_us < cname.len &&
+        is_all_ascii_digits(cname[after_us..]) {
+        return cname[..last_us];
     }
     return cname;
 }
@@ -117,14 +113,18 @@ fn parse_prev_layout(json: const u8[:], arena: PathOverflowArena&, out: LayoutEn
         rem = rest;
         let t = trim_ascii(line);
         let q1 = index_of_byte(t, '"');
-        if q1 < 0 || q1 + 1 >= t.len { continue; }
-        let q2_rel = index_of_byte(t[q1 + 1..], '"');
-        if q2_rel <= 0 { continue; }
-        let key = t[q1 + 1..q1 + 1 + q2_rel];
-        let after_key = t[q1 + 2 + q2_rel..];
+        let k_start = q1 + 1;
+        if q1 < 0 || k_start < 0 || k_start >= t.len { continue; }
+        let q2_rel = index_of_byte(t[k_start..], '"');
+        let k_end = k_start + q2_rel;
+        let after_pos = k_end + 1;
+        if q2_rel <= 0 || k_end < k_start || k_end > t.len || after_pos < 0 || after_pos > t.len { continue; }
+        let key = t[k_start..k_end];
+        let after_key = t[after_pos..];
         let colon = index_of_byte(after_key, ':');
-        if colon < 0 || colon + 1 >= after_key.len { continue; }
-        var val = trim_ascii(after_key[colon + 1..]);
+        let v_start = colon + 1;
+        if colon < 0 || v_start < 0 || v_start >= after_key.len { continue; }
+        var val = trim_ascii(after_key[v_start..]);
         if val.len > 0 && val[val.len - 1] == ',' {
             val = trim_ascii(val[..val.len - 1]);
         }
@@ -239,8 +239,11 @@ fn build_partition_plan(
         let cname = span_slice(src, f.name);
         let ns = extract_namespace(cname);
         let gi = find_or_add_ns_group(groups, out.ns_arena, ns);
-        let sz = max(0, f.span.end - f.span.start);
-        groups[gi].total_bytes += sz;
+        if gi < 0 || gi >= groups.len {
+            fn_group.push(-1);
+            continue;
+        }
+        groups[gi].total_bytes += max(0, f.span.end - f.span.start);
         groups[gi].fn_count++;
         fn_group.push(gi);
     }
@@ -251,15 +254,24 @@ fn build_partition_plan(
     var gap: i64 = g_order.len / 2;
     while gap > 0 {
         var i: i64 = gap;
-        while i < g_order.len {
+        while i >= 0 && i < g_order.len {
             let cur = g_order[i];
+            if cur < 0 || cur >= groups.len {
+                i++;
+                continue;
+            }
             let cur_ns = path_ref_view(groups[cur].ns, out.ns_arena);
             var j: i64 = i;
-            while j >= gap && slice_gt(path_ref_view(groups[g_order[j - gap]].ns, out.ns_arena), cur_ns) {
-                g_order[j] = g_order[j - gap];
-                j -= gap;
+            while j >= gap && j < g_order.len {
+                let jg = j - gap;
+                if jg < 0 || jg >= g_order.len { break; }
+                let prev_g = g_order[jg];
+                if prev_g < 0 || prev_g >= groups.len { break; }
+                if !slice_gt(path_ref_view(groups[prev_g].ns, out.ns_arena), cur_ns) { break; }
+                g_order[j] = prev_g;
+                j = jg;
             }
-            g_order[j] = cur;
+            if j >= 0 && j < g_order.len { g_order[j] = cur; }
             i++;
         }
         gap /= 2;
@@ -269,6 +281,7 @@ fn build_partition_plan(
     var small_bucket_bytes: i64[>..] = [];
     for oi in g_order.len {
         let gi = g_order[oi];
+        if gi < 0 || gi >= groups.len { continue; }
         let total = groups[gi].total_bytes;
         let ns_v = path_ref_view(groups[gi].ns, out.ns_arena);
         // Never coalesce `_root` (entry file / test main) into `_small`: it changes per edit/test
@@ -319,6 +332,7 @@ fn build_partition_plan(
 
     for oi in g_order.len {
         let gi = g_order[oi];
+        if gi < 0 || gi >= groups.len || gi >= shard_map_base.len { continue; }
         if groups[gi].coalesce_slot >= 0 { continue; }
         shard_map_base[gi] = out.shards.len;
         let k = groups[gi].buckets;
@@ -346,8 +360,9 @@ fn build_partition_plan(
     for _ in n_code_shards { counts.push(0); }
 
     for i in parsed.fns.len {
+        if i >= fn_group.len { break; }
         let gi = fn_group[i];
-        if gi < 0 {
+        if gi < 0 || gi >= groups.len || gi >= shard_map_base.len {
             fn_target_shard.push(-1);
             continue;
         }
@@ -358,11 +373,13 @@ fn build_partition_plan(
             let k = groups[gi].buckets;
             var b: i64 = 0;
             if k > 1 {
-                let cname = span_slice(src, parsed.fns[i].name);
-                let h = fnv1a_64(cname);
-                b = (h & ((k - 1) as u64)) as i64;
+                b = (fnv1a_64(span_slice(src, parsed.fns[i].name)) & ((k - 1) as u64)) as i64;
             }
             target = shard_map_base[gi] + b;
+        }
+        if target < 0 || target >= counts.len || target >= out.shards.len {
+            fn_target_shard.push(-1);
+            continue;
         }
         fn_target_shard.push(target);
         counts[target]++;
@@ -379,23 +396,26 @@ fn build_partition_plan(
     }
     for _ in cursor { out.fn_indices.push(0); }
     for i in parsed.fns.len {
+        if i >= fn_target_shard.len { break; }
         let target = fn_target_shard[i];
-        if target >= 0 {
+        if target >= 0 && target < write_pos.len {
             let p = write_pos[target];
-            out.fn_indices[p] = i;
-            write_pos[target] = p + 1;
+            if p >= 0 && p < out.fn_indices.len {
+                out.fn_indices[p] = i;
+                write_pos[target] = p + 1;
+            }
         }
     }
 
-    // Drop any empty buckets (can happen when hash misses a power-of-2 bucket on small fn count).
-    var kept: ShardPlan[>..] = [];
-    for &sp in out.shards {
-        if sp.fn_indices_len > 0 {
-            kept.push(sp);
+    // Drop any empty buckets in-place (can happen when hash misses a power-of-2 bucket on small fn count).
+    var w: i64 = 0;
+    for r in out.shards.len {
+        if out.shards[r].fn_indices_len > 0 {
+            if w != r && w < out.shards.len { out.shards[w] = out.shards[r]; }
+            w++;
         }
     }
-    out.shards.clear();
-    for &sp in kept { out.shards.push(sp); }
+    while out.shards.len > w { out.shards.pop(); }
 }
 
 fn serialize_layout_json(plan: const PartitionPlan&, out: u8[>..]&) {

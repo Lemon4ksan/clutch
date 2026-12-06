@@ -59,8 +59,11 @@ fn push_arg_ref(dst: clutch::PathRef[>..]&, arena: clutch::PathOverflowArena&, s
 fn ascii_ends_with_ci(s: const u8[:], suffix_lower: const u8[:]) -> bool {
     guard s.len >= suffix_lower.len else { return false; }
     let off = s.len - suffix_lower.len;
-    for i in suffix_lower.len {
-        if clutch::ascii_lower(s[off + i]) != suffix_lower[i] {
+    guard off >= 0 && off <= s.len else { return false; }
+    let tail = s[off..];
+    guard tail.len == suffix_lower.len else { return false; }
+    for i in tail.len {
+        if clutch::ascii_lower(tail[i]) != suffix_lower[i] {
             return false;
         }
     }
@@ -110,84 +113,47 @@ fn parse_cc_style_argv(args: const u8[:][:], out: ParsedCCArgs&) {
     var i: i64 = 0;
     while i < args.len {
         let arg = args[i];
-        if arg == "--version" || arg == "-V" || arg == "-dumpversion" || arg == "-dumpmachine" {
+        if arg == "--version" || arg == "-V" || arg == "-dumpversion" || arg == "-dumpmachine" ||
+            (arg == "-v" && args.len == 1) {
             out.is_version_probe = true;
-            i++;
-            continue;
-        }
-        if arg == "-v" && args.len == 1 {
-            out.is_version_probe = true;
-            i++;
-            continue;
-        }
-        if arg == "-c" {
+        } else if arg == "-c" {
             out.compile_only = true;
-            i++;
-            continue;
-        }
-        if arg == "-shared" {
+        } else if arg == "-shared" {
             out.is_shared = true;
-            i++;
-            continue;
-        }
-        if arg == "-g" || clutch::starts_with(arg, "-g") && arg.len <= 6 && !clutch::starts_with(arg, "-gdwarf-") {
-            if arg == "-g" || arg == "-g0" || arg == "-g1" || arg == "-g2" || arg == "-g3" || arg == "-ggdb" {
-                if arg != "-g0" { out.debug_flag = true; }
-                i++;
+        } else if arg == "-g" || arg == "-g0" || arg == "-g1" || arg == "-g2" || arg == "-g3" || arg == "-ggdb" {
+            if arg != "-g0" { out.debug_flag = true; }
+        } else if arg.len == 3 && arg[0] == '-' && arg[1] == 'O' &&
+            (arg[2] == '0' || arg[2] == '1' || arg[2] == '2' || arg[2] == '3' ||
+                arg[2] == 's' || arg[2] == 'z' || arg[2] == 'g') {
+                clutch::set_bounded(out.opt_level, arg[1..]);
+            } else if arg == "-o" && i + 1 < args.len {
+                clutch::path_ref_set(out.out_path, out.path_arena, args[i + 1]);
+                i += 2;
                 continue;
-            }
-        }
-        if arg == "-O0" || arg == "-O1" || arg == "-O2" || arg == "-O3" || arg == "-Os" || arg == "-Oz" || arg == "-Og" {
-            clutch::set_bounded(out.opt_level, arg[1..]);
-            i++;
-            continue;
-        }
-        if arg == "-o" && i + 1 < args.len {
-            clutch::path_ref_set(out.out_path, out.path_arena, args[i + 1]);
-            i += 2;
-            continue;
-        }
-        if clutch::starts_with(arg, "-o") && arg.len > 2 {
-            clutch::path_ref_set(out.out_path, out.path_arena, arg[2..]);
-            i++;
-            continue;
-        }
-        if (arg == "-I" || arg == "-D" || arg == "-U" || arg == "-include" || arg == "-isystem" || arg == "--param") &&
+            } else if arg.len > 2 && arg[0] == '-' && arg[1] == 'o' {
+                clutch::path_ref_set(out.out_path, out.path_arena, arg[2..]);
+            } else if (arg == "-I" || arg == "-D" || arg == "-U" || arg == "-include" || arg == "-isystem" || arg == "--param") &&
             i + 1 < args.len {
             push_arg_ref(out.compile_flags, out.path_arena, arg);
             push_arg_ref(out.compile_flags, out.path_arena, args[i + 1]);
             i += 2;
             continue;
-        }
-        if (arg == "-L" || arg == "-l" || arg == "-Xlinker") && i + 1 < args.len {
+        } else if (arg == "-L" || arg == "-l" || arg == "-Xlinker") && i + 1 < args.len {
             push_arg_ref(out.link_flags, out.path_arena, arg);
             push_arg_ref(out.link_flags, out.path_arena, args[i + 1]);
             i += 2;
             continue;
-        }
-        if clutch::starts_with(arg, "@") && arg.len > 1 {
+        } else if arg.len > 1 && arg[0] == '@' {
             push_arg_ref(out.rsp_inputs, out.path_arena, arg[1..]);
-            i++;
-            continue;
-        }
-        if is_cc_link_only_flag(arg) {
+        } else if is_cc_link_only_flag(arg) {
             push_arg_ref(out.link_flags, out.path_arena, arg);
-            i++;
-            continue;
+        } else if !clutch::starts_with(arg, "-") && is_c_source_path(arg) {
+            push_arg_ref(out.c_inputs, out.path_arena, arg);
+        } else if !clutch::starts_with(arg, "-") && is_obj_or_lib_input(arg) {
+            push_arg_ref(out.obj_inputs, out.path_arena, arg);
+        } else {
+            push_arg_ref(out.compile_flags, out.path_arena, arg);
         }
-        if !clutch::starts_with(arg, "-") {
-            if is_c_source_path(arg) {
-                push_arg_ref(out.c_inputs, out.path_arena, arg);
-                i++;
-                continue;
-            }
-            if is_obj_or_lib_input(arg) {
-                push_arg_ref(out.obj_inputs, out.path_arena, arg);
-                i++;
-                continue;
-            }
-        }
-        push_arg_ref(out.compile_flags, out.path_arena, arg);
         i++;
     }
 }
@@ -199,104 +165,49 @@ fn parse_msvc_style_argv(args: const u8[:][:], out: ParsedCCArgs&) {
         let arg = args[i];
         if in_link_tail {
             push_arg_ref(out.link_flags, out.path_arena, arg);
-            i++;
-            continue;
-        }
-        if arg == "--version" || arg == "/?" || arg == "-?" {
+        } else if arg == "--version" || arg == "/?" || arg == "-?" {
             out.is_version_probe = true;
-            i++;
-            continue;
-        }
-        if arg == "/link" || arg == "-link" {
+        } else if arg == "/link" || arg == "-link" {
             in_link_tail = true;
             push_arg_ref(out.link_flags, out.path_arena, arg);
-            i++;
-            continue;
-        }
-        if arg == "/c" || arg == "-c" {
+        } else if arg == "/c" || arg == "-c" {
             out.compile_only = true;
-            i++;
-            continue;
-        }
-        if arg == "/LD" || arg == "/LDd" || arg == "-LD" {
+        } else if arg == "/LD" || arg == "/LDd" || arg == "-LD" {
             out.is_shared = true;
-            i++;
-            continue;
-        }
-        if arg == "/Zi" || arg == "/Z7" || arg == "-Zi" || arg == "-Z7" {
+        } else if arg == "/Zi" || arg == "/Z7" || arg == "-Zi" || arg == "-Z7" {
             out.debug_flag = true;
-            i++;
-            continue;
-        }
-        if arg == "/Od" || arg == "-Od" {
+        } else if arg == "/Od" || arg == "-Od" {
             clutch::set_bounded(out.opt_level, "O0");
-            i++;
-            continue;
-        }
-        if arg == "/O1" || arg == "-O1" {
+        } else if arg == "/O1" || arg == "-O1" {
             clutch::set_bounded(out.opt_level, "O1");
-            i++;
-            continue;
-        }
-        if arg == "/O2" || arg == "-O2" || arg == "/Ox" {
+        } else if arg == "/O2" || arg == "-O2" || arg == "/Ox" {
             clutch::set_bounded(out.opt_level, "O2");
-            i++;
-            continue;
-        }
-        if clutch::starts_with(arg, "/Fe:") || clutch::starts_with(arg, "-Fe:") {
+        } else if arg.len >= 4 && (arg[..4] == "/Fe:" || arg[..4] == "-Fe:") {
             clutch::path_ref_set(out.out_path, out.path_arena, arg[4..]);
-            i++;
-            continue;
-        }
-        if clutch::starts_with(arg, "/Fe") && arg.len > 3 {
+        } else if arg.len > 3 && arg[..3] == "/Fe" {
             clutch::path_ref_set(out.out_path, out.path_arena, arg[3..]);
-            i++;
-            continue;
-        }
-        if clutch::starts_with(arg, "/Fo:") || clutch::starts_with(arg, "-Fo:") {
+        } else if arg.len >= 4 && (arg[..4] == "/Fo:" || arg[..4] == "-Fo:") {
             clutch::path_ref_set(out.fo_dir, out.path_arena, arg[4..]);
-            i++;
-            continue;
-        }
-        if clutch::starts_with(arg, "/Fo") && arg.len > 3 {
+        } else if arg.len > 3 && arg[..3] == "/Fo" {
             clutch::path_ref_set(out.fo_dir, out.path_arena, arg[3..]);
-            i++;
-            continue;
-        }
-        if clutch::starts_with(arg, "/Fd:") || clutch::starts_with(arg, "-Fd:") {
+        } else if arg.len >= 4 && (arg[..4] == "/Fd:" || arg[..4] == "-Fd:") {
             clutch::path_ref_set(out.pdb_path, out.path_arena, arg[4..]);
-            i++;
-            continue;
-        }
-        if (arg == "/I" || arg == "/D" || arg == "/U" || arg == "/FI") && i + 1 < args.len {
+        } else if (arg == "/I" || arg == "/D" || arg == "/U" || arg == "/FI") && i + 1 < args.len {
             push_arg_ref(out.compile_flags, out.path_arena, arg);
             push_arg_ref(out.compile_flags, out.path_arena, args[i + 1]);
             i += 2;
             continue;
-        }
-        if clutch::starts_with(arg, "@") && arg.len > 1 {
+        } else if arg.len > 1 && arg[0] == '@' {
             push_arg_ref(out.rsp_inputs, out.path_arena, arg[1..]);
-            i++;
-            continue;
-        }
-        if is_msvc_link_only_flag(arg) {
+        } else if is_msvc_link_only_flag(arg) {
             push_arg_ref(out.link_flags, out.path_arena, arg);
-            i++;
-            continue;
+        } else if !clutch::starts_with(arg, "/") && !clutch::starts_with(arg, "-") && is_c_source_path(arg) {
+            push_arg_ref(out.c_inputs, out.path_arena, arg);
+        } else if !clutch::starts_with(arg, "/") && !clutch::starts_with(arg, "-") && is_obj_or_lib_input(arg) {
+            push_arg_ref(out.obj_inputs, out.path_arena, arg);
+        } else {
+            push_arg_ref(out.compile_flags, out.path_arena, arg);
         }
-        if !clutch::starts_with(arg, "/") && !clutch::starts_with(arg, "-") {
-            if is_c_source_path(arg) {
-                push_arg_ref(out.c_inputs, out.path_arena, arg);
-                i++;
-                continue;
-            }
-            if is_obj_or_lib_input(arg) {
-                push_arg_ref(out.obj_inputs, out.path_arena, arg);
-                i++;
-                continue;
-            }
-        }
-        push_arg_ref(out.compile_flags, out.path_arena, arg);
         i++;
     }
 }

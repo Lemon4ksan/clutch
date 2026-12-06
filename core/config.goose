@@ -94,66 +94,57 @@ fn ensure_config_defaults(cfg: ClutchConfig&) {
     }
 }
 
-fn strip_toml_comment(line: const u8[:]) -> const u8[:], bool {
-    var in_dquote = false;
-    var in_squote = false;
-    var escaped = false;
-    var cut = line.len;
+struct QuoteState {
+    in_dquote: bool = false,
+    in_squote: bool = false,
+    escaped:   bool = false,
+}
 
-    for i in line.len {
-        let c = line[i];
-        if in_dquote {
-            if escaped {
-                escaped = false;
-            } else if c == '\\' {
-                escaped = true;
-            } else if c == '"' {
-                in_dquote = false;
-            }
-        } else if in_squote {
-            if c == '\'' {
-                in_squote = false;
-            }
+inline fn quote_step(qs: QuoteState&, c: u8) -> bool {
+    if qs.in_dquote {
+        if qs.escaped {
+            qs.escaped = false;
+        } else if c == '\\' {
+            qs.escaped = true;
         } else if c == '"' {
-            in_dquote = true;
-        } else if c == '\'' {
-            in_squote = true;
-        } else if c == '#' {
+            qs.in_dquote = false;
+        }
+        return false;
+    }
+    if qs.in_squote {
+        if c == '\'' { qs.in_squote = false; }
+        return false;
+    }
+    if c == '"' {
+        qs.in_dquote = true;
+        return false;
+    }
+    if c == '\'' {
+        qs.in_squote = true;
+        return false;
+    }
+    return true;
+}
+
+fn strip_toml_comment(line: const u8[:]) -> const u8[:], bool {
+    var qs = QuoteState { .. };
+    var cut = line.len;
+    for i in line.len {
+        if quote_step(qs, line[i]) && line[i] == '#' {
             cut = i;
             break;
         }
     }
-
-    if in_dquote || in_squote {
+    if qs.in_dquote || qs.in_squote {
         return line[line.len..], false;
     }
     return trim_ascii(line[..cut]), true;
 }
 
 fn find_eq_outside_quotes(line: const u8[:]) -> i64 {
-    var in_dquote = false;
-    var in_squote = false;
-    var escaped = false;
-
+    var qs = QuoteState { .. };
     for i in line.len {
-        let c = line[i];
-        if in_dquote {
-            if escaped {
-                escaped = false;
-            } else if c == '\\' {
-                escaped = true;
-            } else if c == '"' {
-                in_dquote = false;
-            }
-        } else if in_squote {
-            if c == '\'' {
-                in_squote = false;
-            }
-        } else if c == '"' {
-            in_dquote = true;
-        } else if c == '\'' {
-            in_squote = true;
-        } else if c == '=' {
+        if quote_step(qs, line[i]) && line[i] == '=' {
             return i;
         }
     }
@@ -161,30 +152,12 @@ fn find_eq_outside_quotes(line: const u8[:]) -> i64 {
 }
 
 fn find_top_comma(s: const u8[:]) -> i64 {
-    var in_dquote = false;
-    var in_squote = false;
-    var escaped = false;
+    var qs = QuoteState { .. };
     var depth: i64 = 0;
-
     for i in s.len {
         let c = s[i];
-        if in_dquote {
-            if escaped {
-                escaped = false;
-            } else if c == '\\' {
-                escaped = true;
-            } else if c == '"' {
-                in_dquote = false;
-            }
-        } else if in_squote {
-            if c == '\'' {
-                in_squote = false;
-            }
-        } else if c == '"' {
-            in_dquote = true;
-        } else if c == '\'' {
-            in_squote = true;
-        } else if c == '[' || c == '{' {
+        if !quote_step(qs, c) { continue; }
+        if c == '[' || c == '{' {
             depth++;
         } else if c == ']' || c == '}' {
             if depth > 0 { depth--; }
@@ -196,36 +169,18 @@ fn find_top_comma(s: const u8[:]) -> i64 {
 }
 
 fn toml_bracket_delta(s: const u8[:], depth: i64&) -> bool {
-    var in_dquote = false;
-    var in_squote = false;
-    var escaped = false;
-
+    var qs = QuoteState { .. };
     for i in s.len {
         let c = s[i];
-        if in_dquote {
-            if escaped {
-                escaped = false;
-            } else if c == '\\' {
-                escaped = true;
-            } else if c == '"' {
-                in_dquote = false;
-            }
-        } else if in_squote {
-            if c == '\'' {
-                in_squote = false;
-            }
-        } else if c == '"' {
-            in_dquote = true;
-        } else if c == '\'' {
-            in_squote = true;
-        } else if c == '[' || c == '{' {
+        if !quote_step(qs, c) { continue; }
+        if c == '[' || c == '{' {
             depth++;
         } else if c == ']' || c == '}' {
             depth--;
             if depth < 0 { return false; }
         }
     }
-    return !in_dquote && !in_squote;
+    return !qs.in_dquote && !qs.in_squote;
 }
 
 fn parse_toml_string(raw: const u8[:], out: u8[>..]&) -> bool {
@@ -310,6 +265,14 @@ fn parse_toml_bool(raw: const u8[:]) -> bool, bool {
     return false, false;
 }
 
+fn take_top_csv(rem: const u8[:]) -> const u8[:], const u8[:] {
+    let pos = find_top_comma(rem);
+    if pos >= 0 && pos < rem.len {
+        return trim_ascii(rem[..pos]), trim_ascii(rem[pos + 1..]);
+    }
+    return trim_ascii(rem), rem[rem.len..];
+}
+
 fn parse_toml_array(raw: const u8[:], out: u8[>..]&, sep: u8) -> bool {
     let t = trim_ascii(raw);
     guard t.len >= 2 && t[0] == '[' && t[t.len - 1] == ']' else { return false; }
@@ -318,30 +281,28 @@ fn parse_toml_array(raw: const u8[:], out: u8[>..]&, sep: u8) -> bool {
     var rem = trim_ascii(t[1..t.len - 1]);
     var item: u8[>..] = [];
     while rem.len > 0 {
-        let pos = find_top_comma(rem);
-        var elem = rem;
-        if pos >= 0 && pos < rem.len {
-            elem = trim_ascii(rem[..pos]);
-            rem = trim_ascii(rem[pos + 1..]);
-        } else {
-            elem = trim_ascii(rem);
-            rem = rem[rem.len..];
-        }
+        let elem, next_rem = take_top_csv(rem);
+        rem = next_rem;
         guard elem.len > 0 else { return false; }
         guard parse_toml_string(elem, item) else { return false; }
-        if out.len > 0 {
-            out.push(sep);
-        }
+        if out.len > 0 { out.push(sep); }
         out.append(item[..]);
     }
     return true;
 }
 
+fn parse_toml_bounded<B>(val: const u8[:], dst: B&, tmp: u8[>..]&) -> bool {
+    guard parse_toml_string(val, tmp) else { return false; }
+    return set_bounded(dst, tmp[..]);
+}
+
+fn parse_toml_path(val: const u8[:], dst: PathRef&, arena: PathOverflowArena&, tmp: u8[>..]&) -> bool {
+    guard parse_toml_string(val, tmp) else { return false; }
+    return path_ref_set(dst, arena, tmp[..]);
+}
+
 fn apply_profile_field(key: const u8[:], val: const u8[:], rule: ProfileRule&, tmp: u8[>..]&) -> bool {
-    if key == "opt" {
-        guard parse_toml_string(val, tmp) else { return false; }
-        return set_bounded(rule.opt, tmp[..]);
-    }
+    if key == "opt" { return parse_toml_bounded(val, rule.opt, tmp); }
     if key == "debug" {
         let b, ok = parse_toml_bool(val);
         guard ok else { return false; }
@@ -364,29 +325,19 @@ fn parse_profile_inline_table(
 ) -> bool {
     let t = trim_ascii(raw);
     guard t.len >= 2 && t[0] == '{' && t[t.len - 1] == '}' else { return false; }
+    out_rule = ProfileRule { .. };
     guard set_bounded(out_rule.profile, profile) else { return false; }
     guard set_bounded(out_rule.ns_glob, ns_glob) else { return false; }
-    out_rule.opt.clear();
-    out_rule.has_debug = false;
-    out_rule.debug = false;
-    out_rule.sanitizers.clear();
 
     var rem = trim_ascii(t[1..t.len - 1]);
     var kbuf: u8[>..] = [];
     var vbuf: u8[>..] = [];
     while rem.len > 0 {
-        let pos = find_top_comma(rem);
-        var entry = rem;
-        if pos >= 0 && pos < rem.len {
-            entry = trim_ascii(rem[..pos]);
-            rem = trim_ascii(rem[pos + 1..]);
-        } else {
-            entry = trim_ascii(rem);
-            rem = rem[rem.len..];
-        }
+        let entry, next_rem = take_top_csv(rem);
+        rem = next_rem;
         guard entry.len > 0 else { return false; }
         let eq_idx = find_eq_outside_quotes(entry);
-        guard eq_idx > 0 && eq_idx + 1 <= entry.len else { return false; }
+        guard eq_idx > 0 && eq_idx < entry.len else { return false; }
         guard parse_toml_key(entry[..eq_idx], kbuf) else { return false; }
         let val = trim_ascii(entry[eq_idx + 1..]);
         guard val.len > 0 else { return false; }
@@ -411,8 +362,7 @@ fn apply_build_kv(key: const u8[:], val: const u8[:], cfg: ClutchConfig&, tmp: u
     }
     if key == "jobs" {
         if val[0] == '"' || val[0] == '\'' {
-            guard parse_toml_string(val, tmp) else { return false; }
-            guard tmp[..] == "auto" else { return false; }
+            guard parse_toml_string(val, tmp) && tmp[..] == "auto" else { return false; }
             cfg.jobs = 0;
             return true;
         }
@@ -421,18 +371,9 @@ fn apply_build_kv(key: const u8[:], val: const u8[:], cfg: ClutchConfig&, tmp: u
         cfg.jobs = v;
         return true;
     }
-    if key == "default_profile" {
-        guard parse_toml_string(val, tmp) else { return false; }
-        return set_bounded(cfg.default_profile, tmp[..]);
-    }
-    if key == "lto" {
-        guard parse_toml_string(val, tmp) else { return false; }
-        return set_bounded(cfg.lto, tmp[..]);
-    }
-    if key == "launcher" {
-        guard parse_toml_string(val, tmp) else { return false; }
-        return set_bounded(cfg.launcher, tmp[..]);
-    }
+    if key == "default_profile" { return parse_toml_bounded(val, cfg.default_profile, tmp); }
+    if key == "lto" { return parse_toml_bounded(val, cfg.lto, tmp); }
+    if key == "launcher" { return parse_toml_bounded(val, cfg.launcher, tmp); }
     if key == "keep_shards" {
         let b, ok = parse_toml_bool(val);
         guard ok else { return false; }
@@ -443,19 +384,10 @@ fn apply_build_kv(key: const u8[:], val: const u8[:], cfg: ClutchConfig&, tmp: u
 }
 
 fn apply_toolchain_kv(key: const u8[:], val: const u8[:], cfg: ClutchConfig&, tmp: u8[>..]&) -> bool {
-    if key == "cc" {
-        guard parse_toml_string(val, tmp) else { return false; }
-        return path_ref_set(cfg.cc, cfg.path_arena, tmp[..]);
-    }
-    if key == "cc_flags" {
-        return parse_toml_array(val, cfg.cc_flags, '\n');
-    }
-    if key == "passthrough_flags" {
-        return parse_toml_array(val, cfg.passthrough_flags, '\n');
-    }
-    if key == "ld_flags" {
-        return parse_toml_array(val, cfg.ld_flags, '\n');
-    }
+    if key == "cc" { return parse_toml_path(val, cfg.cc, cfg.path_arena, tmp); }
+    if key == "cc_flags" { return parse_toml_array(val, cfg.cc_flags, '\n'); }
+    if key == "passthrough_flags" { return parse_toml_array(val, cfg.passthrough_flags, '\n'); }
+    if key == "ld_flags" { return parse_toml_array(val, cfg.ld_flags, '\n'); }
     return true;
 }
 
@@ -466,26 +398,11 @@ fn apply_dll_kv(
     arena: PathOverflowArena&,
     tmp:   u8[>..]&,
 ) -> bool {
-    if key == "name" {
-        guard parse_toml_string(val, tmp) else { return false; }
-        return set_bounded(dll.name, tmp[..]);
-    }
-    if key == "entry" {
-        guard parse_toml_string(val, tmp) else { return false; }
-        return path_ref_set(dll.entry, arena, tmp[..]);
-    }
-    if key == "out_dir" {
-        guard parse_toml_string(val, tmp) else { return false; }
-        return path_ref_set(dll.out_dir, arena, tmp[..]);
-    }
-    if key == "out_dll" {
-        guard parse_toml_string(val, tmp) else { return false; }
-        return path_ref_set(dll.out_dll, arena, tmp[..]);
-    }
-    if key == "out_header" {
-        guard parse_toml_string(val, tmp) else { return false; }
-        return path_ref_set(dll.out_header, arena, tmp[..]);
-    }
+    if key == "name" { return parse_toml_bounded(val, dll.name, tmp); }
+    if key == "entry" { return parse_toml_path(val, dll.entry, arena, tmp); }
+    if key == "out_dir" { return parse_toml_path(val, dll.out_dir, arena, tmp); }
+    if key == "out_dll" { return parse_toml_path(val, dll.out_dll, arena, tmp); }
+    if key == "out_header" { return parse_toml_path(val, dll.out_header, arena, tmp); }
     if key == "watch_dirs" {
         guard parse_toml_array(val, tmp, '\n') else { return false; }
         return path_ref_set(dll.watch_dirs, arena, tmp[..]);
@@ -498,40 +415,19 @@ fn apply_dll_kv(
 }
 
 fn find_section_close(line: const u8[:], start: i64, is_array: bool) -> i64 {
-    var in_dquote = false;
-    var in_squote = false;
-    var escaped = false;
-
+    var qs = QuoteState { .. };
     for i in start..line.len {
         let c = line[i];
-        if in_dquote {
-            if escaped {
-                escaped = false;
-            } else if c == '\\' {
-                escaped = true;
-            } else if c == '"' {
-                in_dquote = false;
-            }
-        } else if in_squote {
-            if c == '\'' {
-                in_squote = false;
-            }
-        } else if c == '"' {
-            in_dquote = true;
-        } else if c == '\'' {
-            in_squote = true;
-        } else if c == '[' {
-            return -1;
-        } else if c == ']' {
+        if !quote_step(qs, c) { continue; }
+        if c == '[' { return -1; }
+        if c == ']' {
             if is_array {
                 if i + 1 < line.len && line[i + 1] == ']' && i + 2 == line.len {
                     return i;
                 }
                 return -1;
             }
-            if i + 1 == line.len {
-                return i;
-            }
+            if i + 1 == line.len { return i; }
             return -1;
         }
     }
@@ -546,7 +442,7 @@ fn parse_section_header(
 ) -> bool {
     if starts_with(line, "[[") {
         let close_idx = find_section_close(line, 2, true);
-        guard close_idx >= 2 else { return false; }
+        guard close_idx >= 2 && close_idx <= line.len else { return false; }
         let name = trim_ascii(line[2..close_idx]);
         guard name.len > 0 else { return false; }
         if name == "dll" {
@@ -559,7 +455,7 @@ fn parse_section_header(
     }
 
     let close_idx = find_section_close(line, 1, false);
-    guard close_idx >= 1 else { return false; }
+    guard close_idx >= 1 && close_idx <= line.len else { return false; }
     let name = trim_ascii(line[1..close_idx]);
     guard name.len > 0 else { return false; }
 
@@ -571,7 +467,7 @@ fn parse_section_header(
         sec = SEC_TOOLCHAIN;
         return true;
     }
-    if starts_with(name, "profile.") {
+    if name.len >= 8 && name[..8] == "profile." {
         var pname = trim_ascii(name[8..]);
         var pbuf: u8[>..] = [];
         guard parse_toml_key(pname, pbuf) else { return false; }
@@ -615,11 +511,12 @@ fn dispatch_config_entry(
 }
 
 fn next_line_cursor(text: const u8[:], pos: i64&) -> const u8[:] {
-    guard pos >= 0 && pos < text.len else {
+    let p = pos;
+    guard p >= 0 && p < text.len else {
         pos = text.len;
         return text[text.len..];
     }
-    let line, rest = take_next_line(text[pos..]);
+    let line, rest = take_next_line(text[p..]);
     pos = text.len - rest.len;
     return line;
 }
@@ -707,7 +604,7 @@ fn parse_config_toml_into(text: const u8[:], cfg: ClutchConfig&) -> bool {
         }
 
         let eq_idx = find_eq_outside_quotes(line);
-        guard eq_idx > 0 && eq_idx + 1 <= line.len else { return false; }
+        guard eq_idx > 0 && eq_idx < line.len else { return false; }
         guard parse_toml_key(line[..eq_idx], kbuf) else { return false; }
 
         let rhs = trim_ascii(line[eq_idx + 1..]);
@@ -796,7 +693,7 @@ fn step_parent_dir(dir: u8[>..<]&, rel_ups: i64&) -> bool {
     if sl == 0 {
         return set_grow_bytes(dir, "/");
     }
-    if sl == 2 && dir[1] == ':' {
+    if sl == 2 && dir.len >= 2 && dir[1] == ':' {
         return truncate_dir(dir, 3);
     }
     if ends_with(dir[..], "/..") {
@@ -834,7 +731,7 @@ fn load_config(start_dir: const u8[:], cfg: ClutchConfig&) -> bool {
             cand.append("clutch.toml");
         } else {
             cand.append(dir[..]);
-            if cand[cand.len - 1] != '/' {
+            if cand.len > 0 && cand[cand.len - 1] != '/' {
                 cand.push('/');
             }
             cand.append("clutch.toml");
@@ -887,20 +784,19 @@ fn apply_env_kv(key: const u8[:], val: const u8[:], cfg: ClutchConfig&) -> bool 
 
 fn apply_env_overrides(cfg: ClutchConfig&) {
     ensure_config_defaults(cfg);
+    let keys: (const u8[:])[6] = [
+        "CLUTCH_PROFILE",
+        "CLUTCH_OPT",
+        "CLUTCH_JOBS",
+        "CLUTCH_LTO",
+        "CLUTCH_CACHE_DIR",
+        "CLUTCH_REAL_CC",
+    ];
     var val: u8[>..] = [];
-
-    val.clear();
-    if env("CLUTCH_PROFILE", val) { apply_env_kv("CLUTCH_PROFILE", val[..], cfg); }
-    val.clear();
-    if env("CLUTCH_OPT", val) { apply_env_kv("CLUTCH_OPT", val[..], cfg); }
-    val.clear();
-    if env("CLUTCH_JOBS", val) { apply_env_kv("CLUTCH_JOBS", val[..], cfg); }
-    val.clear();
-    if env("CLUTCH_LTO", val) { apply_env_kv("CLUTCH_LTO", val[..], cfg); }
-    val.clear();
-    if env("CLUTCH_CACHE_DIR", val) { apply_env_kv("CLUTCH_CACHE_DIR", val[..], cfg); }
-    val.clear();
-    if env("CLUTCH_REAL_CC", val) { apply_env_kv("CLUTCH_REAL_CC", val[..], cfg); }
+    for k in keys {
+        val.clear();
+        if env(k, val) { apply_env_kv(k, val[..], cfg); }
+    }
 }
 
 fn pattern_specificity(pat: const u8[:]) -> i64 {
@@ -940,7 +836,7 @@ fn resolve_ns_rule(
         }
     }
 
-    guard best_idx >= 0 else { return false; }
+    guard best_idx >= 0 && best_idx < cfg.rules.len else { return false; }
     out = cfg.rules[best_idx];
     if cfg.opt_override.len > 0 {
         set_bounded(out.opt, cfg.opt_override[..]);

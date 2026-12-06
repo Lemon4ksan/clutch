@@ -271,63 +271,78 @@ fn finalize_toolchain_id(tc: ResolvedToolchain&, goose_home: const u8[:]) {
     let cc_p = clutch::path_ref_view(tc.cc_path, tc.path_arena);
     var ver: u8[>..] = [];
     probe_cc_version_line(cc_p, tc.style, ver);
-    var hash_in: u8[>..] = [];
-    hash_in.append(cc_p);
-    hash_in.push('|');
-    hash_in.append(tc.abi_key[..]);
+    var h = clutch::Sha256 { .. };
+    clutch::sha256_update(h, cc_p);
+    clutch::sha256_update(h, "|");
+    clutch::sha256_update(h, tc.abi_key[..]);
     for i in tc.abi_flags.len {
-        hash_in.push('|');
-        hash_in.append(clutch::path_ref_view(tc.abi_flags[i], tc.path_arena));
+        clutch::sha256_update(h, "|");
+        clutch::sha256_update(h, clutch::path_ref_view(tc.abi_flags[i], tc.path_arena));
     }
-    hash_in.push('|');
-    hash_in.append(ver[..]);
-    var h16: u8[>..] = [];
-    clutch::sha256_hex16(hash_in[..], h16);
-    var id_buf: u8[>..] = [];
-    id_buf.append(tc.abi_key[..]);
-    id_buf.push('-');
-    id_buf.append(h16[..]);
-    clutch::set_bounded(tc.cc_id, id_buf[..]);
+    clutch::sha256_update(h, "|");
+    clutch::sha256_update(h, ver[..]);
+
+    tc.cc_id.clear();
+    tc.cc_id.append(tc.abi_key[..]);
+    tc.cc_id.push('-');
+    clutch::sha256_final_hex16(h, tc.cc_id);
 
     // Compute per-ABI shim paths.
     let ext = if clutch_sys::host_os() == 1 { ".exe" } else { "" };
-    var shim_dir: u8[>..] = [];
-    shim_dir.append(goose_home);
-    shim_dir.append("/clutch/shims/");
-    shim_dir.append(tc.abi_key[..]);
-
-    var cc_shim:  u8[>..] = [];
-    var cxx_shim: u8[>..] = [];
-    cc_shim.append(shim_dir[..]);
-    cc_shim.push('/');
+    var cc_name:  const u8[:] = "clutch";
+    var cxx_name: const u8[:] = "";
     if tc.abi_key[..] == "clang-cl" {
-        cc_shim.append("clang-cl");
-        cc_shim.append(ext);
-        cxx_shim.append(cc_shim[..]);
+        cc_name = "clang-cl";
+        cxx_name = "clang-cl";
     } else if tc.abi_key[..] == "msvc" {
-        cc_shim.append("cl");
-        cc_shim.append(ext);
-        cxx_shim.append(cc_shim[..]);
+        cc_name = "cl";
+        cxx_name = "cl";
     } else if tc.abi_key[..] == "gcc" {
-        cc_shim.append("gcc");
-        cc_shim.append(ext);
-        cxx_shim.append(shim_dir[..]);
-        cxx_shim.append("/g++");
-        cxx_shim.append(ext);
+        cc_name = "gcc";
+        cxx_name = "g++";
     } else if tc.abi_key[..] == "clang" || tc.abi_key[..] == "mingw-clang" {
-        cc_shim.append("clang");
-        cc_shim.append(ext);
-        cxx_shim.append(shim_dir[..]);
-        cxx_shim.append("/clang++");
-        cxx_shim.append(ext);
-    } else {
-        cc_shim.append("clutch");
-        cc_shim.append(ext);
+        cc_name = "clang";
+        cxx_name = "clang++";
     }
-    clutch::path_ref_set(tc.shim_cc_path, tc.path_arena, cc_shim[..]);
-    if cxx_shim.len > 0 {
-        clutch::path_ref_set(tc.shim_cxx_path, tc.path_arena, cxx_shim[..]);
+
+    var shim_buf: u8[>..] = [];
+    shim_buf.append(goose_home);
+    shim_buf.append("/clutch/shims/");
+    shim_buf.append(tc.abi_key[..]);
+    shim_buf.push('/');
+    let dir_len = shim_buf.len;
+
+    shim_buf.append(cc_name);
+    shim_buf.append(ext);
+    clutch::path_ref_set(tc.shim_cc_path, tc.path_arena, shim_buf[..]);
+
+    if cxx_name.len > 0 {
+        while shim_buf.len > dir_len { shim_buf.pop(); }
+        shim_buf.append(cxx_name);
+        shim_buf.append(ext);
+        clutch::path_ref_set(tc.shim_cxx_path, tc.path_arena, shim_buf[..]);
     }
+}
+
+fn finish_toolchain(
+    out:           ResolvedToolchain&,
+    abi:           const u8[:],
+    style:         i32,
+    cc_path:       const u8[:],
+    shims_dir:     const u8[:],
+    self_exe_path: const u8[:],
+    goose_home:    const u8[:],
+    err_out:       u8[>..]&,
+) -> bool {
+    clutch::set_bounded(out.abi_key, abi);
+    out.style = style;
+    guard clutch::path_ref_set(out.cc_path, out.path_arena, cc_path) else {
+        err_out.append("path overflow storing compiler path");
+        return false;
+    }
+    populate_cxx_and_lld(out, shims_dir, self_exe_path);
+    finalize_toolchain_id(out, goose_home);
+    return true;
 }
 
 fn resolve_toolchain_explicit(
@@ -366,24 +381,18 @@ fn resolve_toolchain_explicit(
         var bn: u8[..128] = [];
         base_name_lower_no_exe(abs_req[..], bn);
         if bn[..] == "cl" {
-            clutch::set_bounded(out.abi_key, "msvc");
-            out.style = STYLE_MSVC;
-        } else if bn[..] == "clang-cl" {
-            clutch::set_bounded(out.abi_key, "clang-cl");
-            out.style = STYLE_MSVC;
-        } else {
-            var h8: u8[>..] = [];
-            clutch::sha256_hex16(abs_req[..], h8);
-            var key: u8[>..] = [];
-            key.append("custom-");
-            key.append(h8[..8]);
-            clutch::set_bounded(out.abi_key, key[..]);
-            out.style = STYLE_CC;
+            return finish_toolchain(out, "msvc", STYLE_MSVC, abs_req[..], shims_dir[..], self_exe_path, goose_home, err_out);
         }
-        clutch::path_ref_set(out.cc_path, out.path_arena, abs_req[..]);
-        populate_cxx_and_lld(out, shims_dir[..], self_exe_path);
-        finalize_toolchain_id(out, goose_home);
-        return true;
+        if bn[..] == "clang-cl" {
+            return finish_toolchain(out, "clang-cl", STYLE_MSVC, abs_req[..], shims_dir[..], self_exe_path, goose_home, err_out);
+        }
+        var h8: u8[..16] = [];
+        clutch::sha256_hex16(abs_req[..], h8);
+        let hlen = if h8.len >= 8 { 8 } else { h8.len };
+        var key: u8[..48] = [];
+        key.append("custom-");
+        key.append(h8[..hlen]);
+        return finish_toolchain(out, key[..], STYLE_CC, abs_req[..], shims_dir[..], self_exe_path, goose_home, err_out);
     }
 
     var cc_found: u8[>..] = [];
@@ -397,9 +406,6 @@ fn resolve_toolchain_explicit(
             err_out.append("mingw-clang requested but MinGW x86_64-w64-mingw32 sysroot was not found beside gcc");
             return false;
         }
-        clutch::set_bounded(out.abi_key, "mingw-clang");
-        out.style = STYLE_CC;
-        clutch::path_ref_set(out.cc_path, out.path_arena, cc_found[..]);
         push_arg_ref(out.abi_flags, out.path_arena, "--target=x86_64-w64-mingw32");
         var sysroot_flag: u8[>..] = [];
         sysroot_flag.append("--sysroot=");
@@ -407,9 +413,7 @@ fn resolve_toolchain_explicit(
         push_arg_ref(out.abi_flags, out.path_arena, sysroot_flag[..]);
         push_arg_ref(out.abi_flags, out.path_arena, "-Wno-attributes");
         push_arg_ref(out.abi_flags, out.path_arena, "-Wno-unused-command-line-argument");
-        populate_cxx_and_lld(out, shims_dir[..], self_exe_path);
-        finalize_toolchain_id(out, goose_home);
-        return true;
+        return finish_toolchain(out, "mingw-clang", STYLE_CC, cc_found[..], shims_dir[..], self_exe_path, goose_home, err_out);
     }
 
     if req == "gcc" {
@@ -417,12 +421,7 @@ fn resolve_toolchain_explicit(
             err_out.append("gcc not found on PATH");
             return false;
         }
-        clutch::set_bounded(out.abi_key, "gcc");
-        out.style = STYLE_CC;
-        clutch::path_ref_set(out.cc_path, out.path_arena, cc_found[..]);
-        populate_cxx_and_lld(out, shims_dir[..], self_exe_path);
-        finalize_toolchain_id(out, goose_home);
-        return true;
+        return finish_toolchain(out, "gcc", STYLE_CC, cc_found[..], shims_dir[..], self_exe_path, goose_home, err_out);
     }
 
     if req == "clang" {
@@ -435,50 +434,25 @@ fn resolve_toolchain_explicit(
             err_out.append("clang not found on PATH");
             return false;
         }
-        clutch::set_bounded(out.abi_key, "clang");
-        out.style = STYLE_CC;
-        clutch::path_ref_set(out.cc_path, out.path_arena, cc_found[..]);
-        populate_cxx_and_lld(out, shims_dir[..], self_exe_path);
-        finalize_toolchain_id(out, goose_home);
-        return true;
+        return finish_toolchain(out, "clang", STYLE_CC, cc_found[..], shims_dir[..], self_exe_path, goose_home, err_out);
     }
 
     if req == "clang-cl" {
-        if is_win {
-            let _ = ensure_msvc_env_raw(goose_home);
-        }
+        if is_win { let _ = ensure_msvc_env_raw(goose_home); }
         guard find_tool_safe("clang-cl", shims_dir[..], self_exe_path, cc_found) else {
             err_out.append("clang-cl not found on PATH");
             return false;
         }
-        clutch::set_bounded(out.abi_key, "clang-cl");
-        out.style = STYLE_MSVC;
-        guard clutch::path_ref_set(out.cc_path, out.path_arena, cc_found[..]) else {
-            err_out.append("path overflow storing clang-cl path");
-            return false;
-        }
-        populate_cxx_and_lld(out, shims_dir[..], self_exe_path);
-        finalize_toolchain_id(out, goose_home);
-        return true;
+        return finish_toolchain(out, "clang-cl", STYLE_MSVC, cc_found[..], shims_dir[..], self_exe_path, goose_home, err_out);
     }
 
     if req == "msvc" || req == "cl" {
-        if is_win {
-            let _ = ensure_msvc_env_raw(goose_home);
-        }
+        if is_win { let _ = ensure_msvc_env_raw(goose_home); }
         guard find_tool_safe("cl", shims_dir[..], self_exe_path, cc_found) else {
             err_out.append("msvc (cl) not found on PATH");
             return false;
         }
-        clutch::set_bounded(out.abi_key, "msvc");
-        out.style = STYLE_MSVC;
-        guard clutch::path_ref_set(out.cc_path, out.path_arena, cc_found[..]) else {
-            err_out.append("path overflow storing cl path");
-            return false;
-        }
-        populate_cxx_and_lld(out, shims_dir[..], self_exe_path);
-        finalize_toolchain_id(out, goose_home);
-        return true;
+        return finish_toolchain(out, "msvc", STYLE_MSVC, cc_found[..], shims_dir[..], self_exe_path, goose_home, err_out);
     }
 
     if req == "cc" && !is_win {
@@ -486,15 +460,7 @@ fn resolve_toolchain_explicit(
             err_out.append("cc not found on PATH");
             return false;
         }
-        clutch::set_bounded(out.abi_key, "cc");
-        out.style = STYLE_CC;
-        guard clutch::path_ref_set(out.cc_path, out.path_arena, cc_found[..]) else {
-            err_out.append("path overflow storing cc path");
-            return false;
-        }
-        populate_cxx_and_lld(out, shims_dir[..], self_exe_path);
-        finalize_toolchain_id(out, goose_home);
-        return true;
+        return finish_toolchain(out, "cc", STYLE_CC, cc_found[..], shims_dir[..], self_exe_path, goose_home, err_out);
     }
 
     err_out.append("unknown toolchain name: ");
@@ -541,14 +507,11 @@ fn resolve_toolchain(
             return resolve_toolchain_explicit("msvc", goose_home, self_exe_path, out, err_out);
         }
     } else {
-        if find_tool_safe("clang", shims_dir[..], self_exe_path, cc_found) {
-            return resolve_toolchain_explicit("clang", goose_home, self_exe_path, out, err_out);
-        }
-        if find_tool_safe("gcc", shims_dir[..], self_exe_path, cc_found) {
-            return resolve_toolchain_explicit("gcc", goose_home, self_exe_path, out, err_out);
-        }
-        if find_tool_safe("cc", shims_dir[..], self_exe_path, cc_found) {
-            return resolve_toolchain_explicit("cc", goose_home, self_exe_path, out, err_out);
+        let unix_order: (const u8[:])[3] = ["clang", "gcc", "cc"];
+        for name in unix_order {
+            if find_tool_safe(name, shims_dir[..], self_exe_path, cc_found) {
+                return resolve_toolchain_explicit(name, goose_home, self_exe_path, out, err_out);
+            }
         }
     }
     reset_toolchain(out);
@@ -609,24 +572,25 @@ fn apply_vcvars_env_text(text: const u8[:]) -> bool {
         rem = rest;
         if line.len == 0 || line[0] == '#' { continue; }
         let eq = clutch::index_of_byte(line, '=');
-        if eq <= 0 { continue; }
-        let k = line[..eq];
-        let v = line[eq + 1..];
-        if clutch_sys::setenv(k, v) {
+        if eq <= 0 || eq >= line.len { continue; }
+        if clutch_sys::setenv(line[..eq], line[eq + 1..]) {
             applied++;
         }
     }
     return applied > 0;
 }
 
+fn try_load_vcvars_file(path: const u8[:]) -> bool {
+    var txt: u8[>..] = [];
+    return file_exists(path) && read_file(path, txt) && apply_vcvars_env_text(txt[..]);
+}
+
 // Loads cached Visual Studio INCLUDE/LIB/PATH environment on Windows outside Dev Prompt.
 fn ensure_msvc_env_raw(goose_home: const u8[:]) -> bool {
-    if clutch_sys::host_os() != 1 {
-        return true;
-    }
-    var inc_v: u8[>..] = [];
-    var lib_v: u8[>..] = [];
-    if env("INCLUDE", inc_v) && inc_v.len > 0 && env("LIB", lib_v) && lib_v.len > 0 {
+    if clutch_sys::host_os() != 1 { return true; }
+    var buf:  u8[>..] = [];
+    var buf2: u8[>..] = [];
+    if env("INCLUDE", buf) && buf.len > 0 && env("LIB", buf2) && buf2.len > 0 {
         return true;
     }
 
@@ -634,102 +598,87 @@ fn ensure_msvc_env_raw(goose_home: const u8[:]) -> bool {
     var cache_env: u8[>..] = [];
     cache_env.append(goose_home);
     cache_env.append("/clutch/vcvars64.env");
-    if file_exists(cache_env[..]) {
-        var txt: u8[>..] = [];
-        if read_file(cache_env[..], txt) && apply_vcvars_env_text(txt[..]) {
-            return true;
-        }
-    }
+    if try_load_vcvars_file(cache_env[..]) { return true; }
 
     // 2. Reuse goose's cached GOOSE_HOME/toolchain/vcvars64-*.env if present.
     var tc_dir: u8[>..] = [];
     tc_dir.append(goose_home);
     tc_dir.append("/toolchain");
     if is_dir(tc_dir[..]) {
-        var entries: u8[>..] = [];
-        if list_dir(tc_dir[..], entries) {
-            var rem: const u8[:] = entries[..];
+        buf2.clear();
+        if list_dir(tc_dir[..], buf2) {
+            var rem: const u8[:] = buf2[..];
+            var fp:  u8[>..]     = [];
             while rem.len > 0 {
                 let name, rest = clutch::take_next_line(rem);
                 rem = rest;
                 if clutch::starts_with(name, "vcvars64-") && clutch::ends_with(name, ".env") {
-                    var fp: u8[>..] = [];
+                    fp.clear();
                     fp.append(tc_dir[..]);
                     fp.push('/');
                     fp.append(name);
-                    var txt: u8[>..] = [];
-                    if read_file(fp[..], txt) && apply_vcvars_env_text(txt[..]) {
-                        return true;
-                    }
+                    if try_load_vcvars_file(fp[..]) { return true; }
                 }
             }
         }
     }
 
     // 3. Probe via vswhere.exe + vcvars64.bat once and cache.
-    var pf86: u8[>..] = [];
-    if !env("ProgramFiles(x86)", pf86) || pf86.len == 0 {
-        pf86.append("C:/Program Files (x86)");
+    buf.clear();
+    if !env("ProgramFiles(x86)", buf) || buf.len == 0 {
+        buf.append("C:/Program Files (x86)");
     }
-    var vswhere: u8[>..] = [];
-    clutch::normalize_slashes(pf86[..], vswhere);
-    vswhere.append("/Microsoft Visual Studio/Installer/vswhere.exe");
-    guard file_exists(vswhere[..]) else { return false; }
+    var path_buf: u8[>..] = [];
+    clutch::normalize_slashes(buf[..], path_buf);
+    path_buf.append("/Microsoft Visual Studio/Installer/vswhere.exe");
+    guard file_exists(path_buf[..]) else { return false; }
 
-    var q_argv: u8[>..] = [];
-    q_argv.append(vswhere[..]);
-    q_argv.push(0);
-    q_argv.append("-latest");
-    q_argv.push(0);
-    q_argv.append("-prerelease");
-    q_argv.push(0);
-    q_argv.append("-products");
-    q_argv.push(0);
-    q_argv.append("*");
-    q_argv.push(0);
-    q_argv.append("-property");
-    q_argv.push(0);
-    q_argv.append("installationPath");
-    q_argv.push(0);
-    var vs_out: u8[>..] = [];
-    guard clutch_sys::exec_argv_capture(q_argv[..], vs_out) == 0 else { return false; }
-    let vs_line, _ = clutch::take_next_line(vs_out[..]);
+    var argv_nul: u8[>..] = [];
+    let vs_args: (const u8[:])[7] = [
+        path_buf[..], "-latest", "-prerelease", "-products", "*", "-property", "installationPath",
+    ];
+    for a in vs_args {
+        argv_nul.append(a);
+        argv_nul.push(0);
+    }
+    buf.clear();
+    guard clutch_sys::exec_argv_capture(argv_nul[..], buf) == 0 else { return false; }
+    let vs_line, _ = clutch::take_next_line(buf[..]);
     let vs_dir = clutch::trim_ascii(vs_line);
     guard vs_dir.len > 0 else { return false; }
 
-    var vcvars: u8[>..] = [];
-    vcvars.append(vs_dir);
-    vcvars.append("\\VC\\Auxiliary\\Build\\vcvars64.bat");
-    guard file_exists(vcvars[..]) else { return false; }
+    path_buf.clear();
+    path_buf.append(vs_dir);
+    path_buf.append("\\VC\\Auxiliary\\Build\\vcvars64.bat");
+    guard file_exists(path_buf[..]) else { return false; }
 
-    var clutch_dir: u8[>..] = [];
-    clutch_dir.append(goose_home);
-    clutch_dir.append("/clutch");
-    let _ = clutch_sys::mkdir_p(clutch_dir[..]);
+    tc_dir.clear();
+    tc_dir.append(goose_home);
+    tc_dir.append("/clutch");
+    let _ = clutch_sys::mkdir_p(tc_dir[..]);
     var bat_path: u8[>..] = [];
-    bat_path.append(clutch_dir[..]);
+    bat_path.append(tc_dir[..]);
     bat_path.append("/vcvars64-probe-");
     clutch::append_i64(bat_path, clutch_sys::pid());
     bat_path.append(".bat");
-    var bat_src: u8[>..] = [];
-    bat_src.append("@echo off\r\ncall \"");
-    bat_src.append(vcvars[..]);
-    bat_src.append("\" >nul 2>&1\r\nset\r\n");
-    guard write_file(bat_path[..], bat_src[..]) else { return false; }
+    buf2.clear();
+    buf2.append("@echo off\r\ncall \"");
+    buf2.append(path_buf[..]);
+    buf2.append("\" >nul 2>&1\r\nset\r\n");
+    guard write_file(bat_path[..], buf2[..]) else { return false; }
 
-    var cmd_argv: u8[>..] = [];
-    cmd_argv.append("cmd.exe");
-    cmd_argv.push(0);
-    cmd_argv.append("/c");
-    cmd_argv.push(0);
-    cmd_argv.append(bat_path[..]);
-    cmd_argv.push(0);
-    var env_dump: u8[>..] = [];
-    let rc = clutch_sys::exec_argv_capture(cmd_argv[..], env_dump);
+    argv_nul.clear();
+    let cmd_args: (const u8[:])[3] = ["cmd.exe", "/c", bat_path[..]];
+    for a in cmd_args {
+        argv_nul.append(a);
+        argv_nul.push(0);
+    }
+    buf.clear();
+    let rc = clutch_sys::exec_argv_capture(argv_nul[..], buf);
     let _ = delete_file(bat_path[..]);
     guard rc == 0 else { return false; }
-    let _ = write_file_atomic(cache_env[..], env_dump[..]);
-    return apply_vcvars_env_text(env_dump[..]);
+    let _ = write_file_atomic(cache_env[..], buf[..]);
+    return apply_vcvars_env_text(buf[..]);
 }
 
 fn ensure_msvc_env_if_needed(tc: const ResolvedToolchain&, goose_home: const u8[:]) -> bool {

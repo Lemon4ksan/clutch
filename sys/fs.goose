@@ -46,7 +46,7 @@ fn drain_fs_buf(fast_buf: const u8[:], fast_len: i64, handle: u64, out: u8[>..]&
     var off:   i64      = 0;
     while off < fast_len {
         let got = native_fs_buf_read(handle, off, chunk[..]);
-        if got <= 0 { break; }
+        if got <= 0 || got > chunk.len { break; }
         out.append(chunk[..got]);
         off += got;
     }
