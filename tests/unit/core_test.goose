@@ -69,6 +69,12 @@ fn test_bytes_helpers() {
     assert(!bad_alpha);
     let _, bad_ovf = clutch::parse_i64("9223372036854775808");
     assert(!bad_ovf);
+    let _, bad_space_neg = clutch::parse_i64("- 42");
+    assert(!bad_space_neg);
+    let _, bad_space_pos = clutch::parse_i64("+ 8");
+    assert(!bad_space_pos);
+    let _, bad_tab_neg = clutch::parse_i64("-\t1");
+    assert(!bad_tab_neg);
 
     var buf: u8[>..] = [];
     clutch::append_u64(buf, 0);
@@ -321,15 +327,17 @@ fn test_config_load_upward_and_env() {
     make_dir("build/tmp_cfg_test");
     make_dir("build/tmp_cfg_test/a");
     make_dir("build/tmp_cfg_test/a/b");
+    make_dir("build/tmp_cfg_test/a/b/c");
     assert(write_file("build/tmp_cfg_test/clutch.toml", "[build]\nmax_shard_mb = 16\njobs = 6\n"));
 
     var cfg = clutch::ClutchConfig { .. };
-    assert(clutch::load_config("build/tmp_cfg_test/a/b", cfg));
+    assert(clutch::load_config("build/tmp_cfg_test/a/b/c", cfg));
     assert(cfg.max_shard_mb == 16);
     assert(cfg.jobs == 6);
 
     var missing_cfg = clutch::ClutchConfig { .. };
     assert(!clutch::load_config("build/does_not_exist_12345/sub", missing_cfg));
+    assert(!clutch::load_config("Z:/does_not_exist_clutch_12345/a/b", missing_cfg));
     assert(missing_cfg.max_shard_mb == 4);
     assert(missing_cfg.cc == "auto");
 
@@ -361,14 +369,56 @@ fn test_config_load_upward_and_env() {
     assert(!clutch::resolve_ns_rule(env_cfg, "dev", "other", r));
 
     delete_file("build/tmp_cfg_test/clutch.toml");
+    delete_dir("build/tmp_cfg_test/a/b/c");
     delete_dir("build/tmp_cfg_test/a/b");
     delete_dir("build/tmp_cfg_test/a");
     delete_dir("build/tmp_cfg_test");
 }
 
+fn test_config_reuse_and_rollback() {
+    let first = """
+        [build]
+        max_shard_mb = 16
+        [toolchain]
+        cc_flags = ["-Wall"]
+        [profile.dev]
+        "*" = { opt = "O0", debug = true }
+        [[dll]]
+        name = "kiln"
+        entry = "kiln.goose"
+        out_dir = "build/dll"
+        """;
+
+    var cfg = clutch::ClutchConfig { .. };
+    assert(clutch::parse_config_toml(first, cfg));
+    assert(cfg.max_shard_mb == 16);
+    assert(cfg.cc_flags == "-Wall");
+    assert(cfg.rules.len == 1);
+    assert(cfg.dlls.len == 1);
+
+    // Invalid TOML mid-file must not partially mutate `cfg`.
+    assert(!clutch::parse_config_toml("[build]\nmax_shard_mb = 99\n[toolchain]\ncc_flags = [\"-O3\"]\n[broken\n", cfg));
+    assert(cfg.max_shard_mb == 16);
+    assert(cfg.cc_flags == "-Wall");
+    assert(cfg.rules.len == 1);
+    assert(cfg.dlls.len == 1);
+
+    // Reusing `cfg` for a second valid parse must reset prior fields, rules, dlls, and flags.
+    assert(clutch::parse_config_toml("[build]\ncoalesce_kb = 32\n", cfg));
+    assert(cfg.max_shard_mb == 4);
+    assert(cfg.coalesce_kb == 32);
+    assert(cfg.cc_flags == "");
+    assert(cfg.rules.len == 0);
+    assert(cfg.dlls.len == 0);
+}
+
 fn test_config_invalid_toml() {
     var cfg = clutch::ClutchConfig { .. };
     assert(!clutch::parse_config_toml("[build\nmax_shard_mb = 4\n", cfg));
+    assert(!clutch::parse_config_toml("[build] [extra]\nmax_shard_mb = 4\n", cfg));
+    assert(!clutch::parse_config_toml("[[dll]] [[extra]]\nname = \"x\"\n", cfg));
+    assert(!clutch::parse_config_toml("[build] trailing\n", cfg));
+    assert(!clutch::parse_config_toml("[a[b]]\n", cfg));
     assert(!clutch::parse_config_toml("[build]\nmax_shard_mb = notanint\n", cfg));
     assert(!clutch::parse_config_toml("[build]\nmax_shard_mb = 0\n", cfg));
     assert(!clutch::parse_config_toml("[build]\nkeep_shards = maybe\n", cfg));
@@ -387,6 +437,7 @@ fn main() {
     test_config_parse_and_profile_match();
     test_config_multiline_and_literal_strings();
     test_config_load_upward_and_env();
+    test_config_reuse_and_rollback();
     test_config_invalid_toml();
     print("core_test: ok\n");
 }

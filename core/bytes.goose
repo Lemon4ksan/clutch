@@ -109,8 +109,7 @@ fn take_next_line(rem: const u8[:]) -> const u8[:], const u8[:] {
     return line, rest;
 }
 
-fn parse_u64(s: const u8[:]) -> u64, bool {
-    let t = trim_ascii(s);
+fn parse_u64_exact(t: const u8[:]) -> u64, bool {
     guard t.len > 0 else { return 0, false; }
     var val: u64 = 0;
     for c in t {
@@ -120,6 +119,10 @@ fn parse_u64(s: const u8[:]) -> u64, bool {
         val = val * 10 + digit;
     }
     return val, true;
+}
+
+fn parse_u64(s: const u8[:]) -> u64, bool {
+    return parse_u64_exact(trim_ascii(s));
 }
 
 fn parse_i64(s: const u8[:]) -> i64, bool {
@@ -134,7 +137,7 @@ fn parse_i64(s: const u8[:]) -> i64, bool {
         idx = 1;
     }
     guard idx < t.len else { return 0, false; }
-    let uval, ok = parse_u64(t[idx..]);
+    let uval, ok = parse_u64_exact(t[idx..]);
     guard ok else { return 0, false; }
     if neg {
         guard uval <= 9223372036854775808 else { return 0, false; }

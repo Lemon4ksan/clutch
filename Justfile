@@ -23,7 +23,7 @@ check:
     goose check clutch.goose
     if [ -f cli.goose ]; then goose check cli.goose; fi
     if [ -f bin.goose ]; then goose check bin.goose; fi
-    for f in tests/unit/*.goose tests/integration/*.goose; do [ -f "$f" ] || continue; goose check "$f"; done
+    for f in tests/unit/*.goose tests/integration/*.goose; do [ -f "$f" ] || continue; goose check "$f" || exit $?; done
 
 [windows]
 check:
@@ -35,7 +35,7 @@ check:
 # Run unit and integration test suites matching a pattern
 [unix]
 test pattern="*_test.goose":
-    for f in tests/unit/{{pattern}} tests/integration/{{pattern}}; do [ -f "$f" ] || continue; goose "$f"; done
+    for f in tests/unit/{{pattern}} tests/integration/{{pattern}}; do [ -f "$f" ] || continue; goose "$f" || exit $?; done
 
 [windows]
 test pattern="*_test.goose":

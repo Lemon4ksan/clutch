@@ -461,6 +461,47 @@ fn apply_dll_kv(key: const u8[:], val: const u8[:], dll: DllTarget&, tmp: u8[>..
     return true;
 }
 
+fn find_section_close(line: const u8[:], start: i64, is_array: bool) -> i64 {
+    var in_dquote = false;
+    var in_squote = false;
+    var escaped = false;
+
+    for i in start..line.len {
+        let c = line[i];
+        if in_dquote {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                in_dquote = false;
+            }
+        } else if in_squote {
+            if c == '\'' {
+                in_squote = false;
+            }
+        } else if c == '"' {
+            in_dquote = true;
+        } else if c == '\'' {
+            in_squote = true;
+        } else if c == '[' {
+            return -1;
+        } else if c == ']' {
+            if is_array {
+                if i + 1 < line.len && line[i + 1] == ']' && i + 2 == line.len {
+                    return i;
+                }
+                return -1;
+            }
+            if i + 1 == line.len {
+                return i;
+            }
+            return -1;
+        }
+    }
+    return -1;
+}
+
 fn parse_section_header(
     line:        const u8[:],
     sec:         i32&,
@@ -468,8 +509,9 @@ fn parse_section_header(
     cfg:         ClutchConfig&,
 ) -> bool {
     if starts_with(line, "[[") {
-        guard line.len >= 4 && ends_with(line, "]]") else { return false; }
-        let name = trim_ascii(line[2..line.len - 2]);
+        let close_idx = find_section_close(line, 2, true);
+        guard close_idx >= 2 else { return false; }
+        let name = trim_ascii(line[2..close_idx]);
         guard name.len > 0 else { return false; }
         if name == "dll" {
             cfg.dlls.push(DllTarget { .. });
@@ -480,8 +522,9 @@ fn parse_section_header(
         return true;
     }
 
-    guard line.len >= 3 && ends_with(line, "]") else { return false; }
-    let name = trim_ascii(line[1..line.len - 1]);
+    let close_idx = find_section_close(line, 1, false);
+    guard close_idx >= 1 else { return false; }
+    let name = trim_ascii(line[1..close_idx]);
     guard name.len > 0 else { return false; }
 
     if name == "build" {
@@ -545,7 +588,37 @@ fn next_line_cursor(text: const u8[:], pos: i64&) -> const u8[:] {
     return line;
 }
 
-fn parse_config_toml(text: const u8[:], cfg: ClutchConfig&) -> bool {
+fn copy_config(src: const ClutchConfig&, dst: ClutchConfig&) {
+    dst.max_shard_mb = src.max_shard_mb;
+    dst.coalesce_kb = src.coalesce_kb;
+    dst.jobs = src.jobs;
+    dst.keep_shards = src.keep_shards;
+
+    set_bounded(dst.default_profile, src.default_profile[..]);
+    set_bounded(dst.lto, src.lto[..]);
+    set_bounded(dst.launcher, src.launcher[..]);
+    set_bounded(dst.cc, src.cc[..]);
+    set_bounded(dst.opt_override, src.opt_override[..]);
+    set_bounded(dst.cache_dir, src.cache_dir[..]);
+
+    dst.cc_flags.clear();
+    dst.cc_flags.append(src.cc_flags[..]);
+    dst.passthrough_flags.clear();
+    dst.passthrough_flags.append(src.passthrough_flags[..]);
+    dst.ld_flags.clear();
+    dst.ld_flags.append(src.ld_flags[..]);
+
+    dst.rules.clear();
+    for &r in src.rules {
+        dst.rules.push(r);
+    }
+    dst.dlls.clear();
+    for &d in src.dlls {
+        dst.dlls.push(d);
+    }
+}
+
+fn parse_config_toml_into(text: const u8[:], cfg: ClutchConfig&) -> bool {
     ensure_config_defaults(cfg);
 
     var pos: i64 = 0;
@@ -612,6 +685,13 @@ fn parse_config_toml(text: const u8[:], cfg: ClutchConfig&) -> bool {
     return true;
 }
 
+fn parse_config_toml(text: const u8[:], cfg: ClutchConfig&) -> bool {
+    var tmp = ClutchConfig { .. };
+    guard parse_config_toml_into(text, tmp) else { return false; }
+    copy_config(tmp, cfg);
+    return true;
+}
+
 fn is_fs_root(dir: const u8[:]) -> bool {
     if dir == "/" { return true; }
     if dir.len == 2 && dir[1] == ':' { return true; }
@@ -619,18 +699,25 @@ fn is_fs_root(dir: const u8[:]) -> bool {
     return false;
 }
 
+fn truncate_dir(dir: u8[..1024]&, new_len: i64) -> bool {
+    guard new_len >= 0 && new_len <= dir.len else { return false; }
+    while dir.len > new_len {
+        dir.pop();
+    }
+    return true;
+}
+
 fn step_parent_dir(dir: u8[..1024]&, rel_ups: i64&) -> bool {
-    let cur = dir[..];
-    if is_fs_root(cur) {
+    if is_fs_root(dir[..]) {
         return false;
     }
 
-    let sl = last_index_of_byte(cur, '/');
+    let sl = last_index_of_byte(dir[..], '/');
     if sl < 0 {
-        if cur == "." {
+        if dir[..] == "." {
             return set_bounded(dir, "..");
         }
-        if cur == ".." {
+        if dir[..] == ".." {
             guard rel_ups < 16 else { return false; }
             rel_ups++;
             guard dir.len + 3 <= dir.cap else { return false; }
@@ -643,17 +730,17 @@ fn step_parent_dir(dir: u8[..1024]&, rel_ups: i64&) -> bool {
     if sl == 0 {
         return set_bounded(dir, "/");
     }
-    if sl == 2 && cur[1] == ':' {
-        return set_bounded(dir, cur[..3]);
+    if sl == 2 && dir[1] == ':' {
+        return truncate_dir(dir, 3);
     }
-    if ends_with(cur, "/..") {
+    if ends_with(dir[..], "/..") {
         guard rel_ups < 16 else { return false; }
         rel_ups++;
         guard dir.len + 3 <= dir.cap else { return false; }
         dir.append("/..");
         return true;
     }
-    return set_bounded(dir, cur[..sl]);
+    return truncate_dir(dir, sl);
 }
 
 fn load_config(start_dir: const u8[:], cfg: ClutchConfig&) -> bool {
