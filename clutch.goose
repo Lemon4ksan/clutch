@@ -10,3 +10,4 @@ import core.bytes;
 import core.path;
 import core.hash;
 import core.config;
+import split.scanner;
