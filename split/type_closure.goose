@@ -72,9 +72,39 @@ fn tg_lookup_head(tg: const TypeGraph&, src: const u8[:], name: const u8[:]) -> 
     return -1;
 }
 
+fn tg_rehash_buckets(tg: TypeGraph&, src: const u8[:], new_cap: i64) {
+    tg.name_buckets.clear();
+    for _ in new_cap { tg.name_buckets.push(-1); }
+    tg.name_mask = (new_cap - 1) as u64;
+    // Rebuild chains: insert all existing defs into fresh buckets.
+    for i in tg.defs.len { tg.defs[i].next_same = -1; }
+    for i in tg.defs.len {
+        let h = tg.defs[i].hash;
+        let nm = span_slice(src, tg.defs[i].name);
+        var slot = (h & tg.name_mask) as i64;
+        for _ in tg.name_buckets.len {
+            let head = tg.name_buckets[slot];
+            if head < 0 {
+                tg.name_buckets[slot] = i;
+                break;
+            }
+            if tg.defs[head].hash == h && span_slice(src, tg.defs[head].name) == nm {
+                tg.defs[i].next_same = head;
+                tg.name_buckets[slot] = i;
+                break;
+            }
+            slot = ((slot as u64 + 1) & tg.name_mask) as i64;
+        }
+    }
+}
+
 fn tg_register_def(tg: TypeGraph&, src: const u8[:], name_sp: Span, tdecl_idx: i64) {
     let name = span_slice(src, name_sp);
     guard name.len > 0 && !is_c_type_keyword(name) else { return; }
+    if tg.defs.len * 2 + 2 >= tg.name_buckets.len {
+        let nc = max(64, tg.name_buckets.len * 2);
+        tg_rehash_buckets(tg, src, nc);
+    }
     let h = fnv1a_64(name);
     var slot = (h & tg.name_mask) as i64;
     for _ in tg.name_buckets.len {
@@ -101,32 +131,54 @@ fn tg_register_def(tg: TypeGraph&, src: const u8[:], name_sp: Span, tdecl_idx: i
     }
 }
 
-// Extracts defined type names from a top-level `tdecls` declaration (struct/union tag + trailing typedef alias).
+// Extracts defined type names from a top-level `tdecls` declaration (struct/union/enum tags,
+// anonymous/named enum enumerator constants, and trailing typedef alias).
 fn register_tdecl_names(tg: TypeGraph&, src: const u8[:], decl: const DeclItem&, tdecl_idx: i64) {
     if decl.name.end > decl.name.start {
         tg_register_def(tg, src, decl.name, tdecl_idx);
     }
-    // Also capture `struct Tag` / `union Tag` at top level (brace depth 0) so forward decls link to full definitions.
     var pos: i64 = decl.span.start;
     let lim: i64 = decl.span.end;
     var brace: i64 = 0;
     var expect_tag = false;
+    var is_enum = false;
+    var want_enumerator = false;
     var last_top_id = Span { .. };
     while pos < lim {
         let c = src[pos];
         if c == '{' {
             brace++;
             expect_tag = false;
+            if is_enum && brace == 1 {
+                want_enumerator = true;
+            }
             pos++;
             continue;
         }
         if c == '}' {
             if brace > 0 { brace--; }
+            if brace == 0 {
+                is_enum = false;
+                want_enumerator = false;
+            }
             expect_tag = false;
             pos++;
             continue;
         }
         if brace > 0 {
+            if is_enum && brace == 1 {
+                if c == ',' {
+                    want_enumerator = true;
+                    pos++;
+                    continue;
+                }
+                if want_enumerator && is_c_ident_start(c) {
+                    let id_sp = next_c_ident(src, pos, lim);
+                    tg_register_def(tg, src, id_sp, tdecl_idx);
+                    want_enumerator = false;
+                    continue;
+                }
+            }
             pos++;
             continue;
         }
@@ -136,7 +188,10 @@ fn register_tdecl_names(tg: TypeGraph&, src: const u8[:], decl: const DeclItem&,
             if expect_tag {
                 tg_register_def(tg, src, id_sp, tdecl_idx);
                 expect_tag = false;
-            } else if id == "struct" || id == "union" || id == "enum" {
+            } else if id == "enum" {
+                expect_tag = true;
+                is_enum = true;
+            } else if id == "struct" || id == "union" {
                 expect_tag = true;
             } else if !is_c_type_keyword(id) {
                 last_top_id = id_sp;

@@ -326,16 +326,31 @@ fn bloat_from_c_file(
     clutch::append_i64(work_dir, clutch_sys::pid());
     let _ = clutch_sys::mkdir_p(work_dir[..]);
 
+    var c_dir: u8[>..] = [];
+    dir_of_path(c_path, c_dir);
+    if c_dir.len == 0 { c_dir.append("."); }
+    var common_rt_out: u8[>..] = [];
+    common_rt_out.append(c_dir[..]);
+    common_rt_out.append("/clutch_bloat_rt_");
+    clutch::append_i64(common_rt_out, clutch_sys::pid());
+    common_rt_out.append(".h");
+    var rt_base: u8[>..] = [];
+    rt_base.append("clutch_bloat_rt_");
+    clutch::append_i64(rt_base, clutch_sys::pid());
+    rt_base.append(".h");
+
     var emit_res = clutch::EmitResult { .. };
     let opts = clutch::EmitOptions {
         out_dir:             work_dir[..],
-        header_include_rel:  "common_rt.h",
+        header_include_rel:  rt_base[..],
+        common_rt_out_path:  common_rt_out[..],
         max_consts_shard_mb: cfg.max_shard_mb,
         emit_files:          true,
         ..
     };
     if !clutch::emit_split_project(src[..], parsed, canon, tg, plan, opts, emit_res) {
         let _ = clutch_sys::remove_tree(work_dir[..]);
+        let _ = delete_file(common_rt_out[..]);
         return 1;
     }
     let total_c = src.len;
@@ -350,9 +365,11 @@ fn bloat_from_c_file(
     if !compile_shards_parallel(emit_res, tc, cfg, p_args, "", cache_root[..], work_dir[..], comp_res, comp_err) {
         write_stderr(comp_err[..]);
         let _ = clutch_sys::remove_tree(work_dir[..]);
+        let _ = delete_file(common_rt_out[..]);
         return 1;
     }
     let _ = clutch_sys::remove_tree(work_dir[..]);
+    let _ = delete_file(common_rt_out[..]);
 
     write_last_build_report(".clutch-last-build.json", c_path, total_c, comp_res, 0, split_ms, emit_res.spec_families_json[..]);
     var rep: u8[>..] = [];

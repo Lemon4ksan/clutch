@@ -284,27 +284,43 @@ fn emit_common_rt_header(
         out_buf.append(span_slice(src, parsed.includes));
         out_buf.push('\n');
     }
-    if parsed.ext_items.len > 0 {
-        out_buf.push('\n');
-        for &ei in parsed.ext_items {
-            if ei.kind == DECL_DL_TABLE { continue; }
-            let full = span_slice(src, ei.span);
-            if ei.kind == DECL_DL_PTR {
-                var cur = trim_ascii(full);
-                if starts_with(cur, "static ") { cur = trim_ascii(cur[7..]); }
-                out_buf.append("extern ");
-                out_buf.append(cur);
-                out_buf.push('\n');
-            } else if ei.kind == DECL_DL_CALL {
-                var cur = trim_ascii(full);
-                if starts_with(cur, "static ") { cur = trim_ascii(cur[7..]); }
-                out_buf.append("static inline ");
-                out_buf.append(cur);
-                out_buf.push('\n');
-            } else {
-                out_buf.append(full);
-                out_buf.push('\n');
-            }
+}
+
+fn emit_ext_item_decl(src: const u8[:], ei: const DeclItem&, out: u8[>..]&) {
+    let full = span_slice(src, ei.span);
+    if ei.kind == DECL_DL_PTR {
+        var cur = trim_ascii(full);
+        if starts_with(cur, "static ") { cur = trim_ascii(cur[7..]); }
+        out.append("extern ");
+        out.append(cur);
+        out.push('\n');
+    } else if ei.kind == DECL_DL_CALL {
+        var cur = trim_ascii(full);
+        if starts_with(cur, "static ") { cur = trim_ascii(cur[7..]); }
+        out.append("static inline ");
+        out.append(cur);
+        out.push('\n');
+    } else if ei.kind != DECL_DL_TABLE {
+        out.append(full);
+        out.push('\n');
+    }
+}
+
+fn mark_ext_deps_in_span(
+    src:      const u8[:],
+    sp:       Span,
+    ext_idx:  const IdentIndex&,
+    used_ext: u8[>..]&,
+) {
+    var pos = sp.start;
+    let lim = sp.end;
+    while pos < lim {
+        let id_sp = next_c_ident(src, pos, lim);
+        if id_sp.end <= id_sp.start { break; }
+        let id = span_slice(src, id_sp);
+        let ei = ident_index_get(ext_idx, src, id);
+        if ei >= 0 {
+            used_ext[ei] = 1;
         }
     }
 }
@@ -334,9 +350,11 @@ fn scan_and_rewrite_span(
     canon:         const CanonTable&,
     proto_idx:     const IdentIndex&,
     global_idx:    const IdentIndex&,
+    ext_idx:       const IdentIndex&,
     used_consts:   u8[>..]&,
     used_protos:   u8[>..]&,
     used_globals:  u8[>..]&,
+    used_ext:      u8[>..]&,
     uses_gs_gl:    bool&,
     type_seeds:    u8[>..]&,
     out_rewritten: u8[>..]&,
@@ -373,6 +391,11 @@ fn scan_and_rewrite_span(
         let gi = ident_index_get(global_idx, src, id);
         if gi >= 0 {
             used_globals[gi] = 1;
+            continue;
+        }
+        let ei = ident_index_get(ext_idx, src, id);
+        if ei >= 0 {
+            used_ext[ei] = 1;
             continue;
         }
         if !is_c_type_keyword(id) {
@@ -624,12 +647,22 @@ fn emit_split_project(
         }
     }
 
+    var ext_idx = IdentIndex { .. };
+    build_ident_index_init(ext_idx, parsed.ext_items.len);
+    for i in parsed.ext_items.len {
+        if parsed.ext_items[i].kind != DECL_DL_TABLE {
+            ident_index_put(ext_idx, src, parsed.ext_items[i].name, i);
+        }
+    }
+
     var used_consts:  u8[>..] = [];
     var used_protos:  u8[>..] = [];
     var used_globals: u8[>..] = [];
+    var used_ext:     u8[>..] = [];
     for _ in canon.entries.len { used_consts.push(0); }
     for _ in total_protos { used_protos.push(0); }
     for _ in parsed.data_items.len { used_globals.push(0); }
+    for _ in parsed.ext_items.len { used_ext.push(0); }
 
     // 2. Emit `gs_runtime.c` when standalone/shared.
     if parsed.is_standalone {
@@ -838,6 +871,7 @@ fn emit_split_project(
         for i in used_consts.len { used_consts[i] = 0; }
         for i in used_protos.len { used_protos[i] = 0; }
         for i in used_globals.len { used_globals[i] = 0; }
+        for i in used_ext.len { used_ext[i] = 0; }
         var uses_gs_gl = false;
         type_seeds.clear();
         rewritten_buf.clear();
@@ -851,21 +885,33 @@ fn emit_split_project(
             }
             var one_fn: u8[>..] = [];
             scan_and_rewrite_span(
-                src, f.span, canon, proto_idx, global_idx,
-                used_consts, used_protos, used_globals, uses_gs_gl,
+                src, f.span, canon, proto_idx, global_idx, ext_idx,
+                used_consts, used_protos, used_globals, used_ext, uses_gs_gl,
                 type_seeds, one_fn, true,
             );
             emit_fn_unit_header_rewritten(one_fn[..], f, false, false, rewritten_buf);
             rewritten_buf.append("\n\n");
         }
 
-        // Add type seeds from selected protos, globals, and optional gs_globals_block.
+        // If a DL wrapper (`DECL_DL_CALL`) is used, also pull in its underlying `DECL_DL_PTR`.
+        for ei in parsed.ext_items.len {
+            if used_ext[ei] != 0 && parsed.ext_items[ei].kind == DECL_DL_CALL {
+                mark_ext_deps_in_span(src, parsed.ext_items[ei].span, ext_idx, used_ext);
+            }
+        }
+
+        // Add type seeds from selected protos, ext_items, globals, and optional gs_globals_block.
         if uses_gs_gl && parsed.gs_globals_block.end > parsed.gs_globals_block.start {
             scan_types_in_span(src, parsed.gs_globals_block, type_seeds);
         }
         for gi in parsed.data_items.len {
             if used_globals[gi] != 0 {
                 scan_types_in_span(src, parsed.data_items[gi].span, type_seeds);
+            }
+        }
+        for ei in parsed.ext_items.len {
+            if used_ext[ei] != 0 {
+                scan_types_in_span(src, parsed.ext_items[ei].span, type_seeds);
             }
         }
         for pi in parsed.protos.len {
@@ -903,6 +949,16 @@ fn emit_split_project(
                 emit_canon_extern_decl(src, canon.entries[ci], out_buf);
             }
         }
+        for ei in parsed.ext_items.len {
+            if used_ext[ei] != 0 && parsed.ext_items[ei].kind == DECL_DL_PTR {
+                emit_ext_item_decl(src, parsed.ext_items[ei], out_buf);
+            }
+        }
+        for ei in parsed.ext_items.len {
+            if used_ext[ei] != 0 && parsed.ext_items[ei].kind != DECL_DL_PTR {
+                emit_ext_item_decl(src, parsed.ext_items[ei], out_buf);
+            }
+        }
         for pi in parsed.protos.len {
             if used_protos[pi] != 0 {
                 emit_strip_static_and_inline(span_slice(src, parsed.protos[pi].span), true, out_buf);
@@ -933,6 +989,7 @@ fn emit_split_project(
     for i in used_consts.len { used_consts[i] = 0; }
     for i in used_protos.len { used_protos[i] = 0; }
     for i in used_globals.len { used_globals[i] = 0; }
+    for i in used_ext.len { used_ext[i] = 0; }
     var entry_uses_gl = parsed.gs_globals_block.end > parsed.gs_globals_block.start;
     type_seeds.clear();
     rewritten_buf.clear();
@@ -940,6 +997,7 @@ fn emit_split_project(
     var entry_fn_cnt: i64 = 0;
     for &ei in parsed.ext_items {
         if ei.kind == DECL_DL_TABLE {
+            mark_ext_deps_in_span(src, ei.span, ext_idx, used_ext);
             rewritten_buf.append(span_slice(src, ei.span));
             rewritten_buf.push('\n');
         }
@@ -954,12 +1012,18 @@ fn emit_split_project(
         }
         var one_fn: u8[>..] = [];
         scan_and_rewrite_span(
-            src, f.span, canon, proto_idx, global_idx,
-            used_consts, used_protos, used_globals, entry_uses_gl,
+            src, f.span, canon, proto_idx, global_idx, ext_idx,
+            used_consts, used_protos, used_globals, used_ext, entry_uses_gl,
             type_seeds, one_fn, true,
         );
         emit_fn_unit_header_rewritten(one_fn[..], f, true, opt_inject_exp, rewritten_buf);
         rewritten_buf.append("\n\n");
+    }
+
+    for ei in parsed.ext_items.len {
+        if used_ext[ei] != 0 && parsed.ext_items[ei].kind == DECL_DL_CALL {
+            mark_ext_deps_in_span(src, parsed.ext_items[ei].span, ext_idx, used_ext);
+        }
     }
 
     if entry_uses_gl && parsed.gs_globals_block.end > parsed.gs_globals_block.start {
@@ -968,6 +1032,11 @@ fn emit_split_project(
     for gi in parsed.data_items.len {
         if used_globals[gi] != 0 {
             scan_types_in_span(src, parsed.data_items[gi].span, type_seeds);
+        }
+    }
+    for ei in parsed.ext_items.len {
+        if used_ext[ei] != 0 {
+            scan_types_in_span(src, parsed.ext_items[ei].span, type_seeds);
         }
     }
     for pi in parsed.protos.len {
@@ -1004,10 +1073,28 @@ fn emit_split_project(
             emit_canon_extern_decl(src, canon.entries[ci], out_buf);
         }
     }
+    for ei in parsed.ext_items.len {
+        if used_ext[ei] != 0 && parsed.ext_items[ei].kind == DECL_DL_PTR {
+            emit_ext_item_decl(src, parsed.ext_items[ei], out_buf);
+        }
+    }
+    for ei in parsed.ext_items.len {
+        if used_ext[ei] != 0 && parsed.ext_items[ei].kind != DECL_DL_PTR {
+            emit_ext_item_decl(src, parsed.ext_items[ei], out_buf);
+        }
+    }
     for pi in parsed.protos.len {
         if used_protos[pi] != 0 {
             emit_strip_static_and_inline(span_slice(src, parsed.protos[pi].span), true, out_buf);
             out_buf.push('\n');
+        }
+    }
+    for ti in thunk_fn_indices.len {
+        if used_protos[parsed.protos.len + ti] != 0 {
+            let fi = thunk_fn_indices[ti];
+            out_buf.append("void ");
+            out_buf.append(span_slice(src, parsed.fns[fi].name));
+            out_buf.append("(uint8_t *p);\n");
         }
     }
     out_buf.push('\n');

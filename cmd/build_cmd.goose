@@ -394,10 +394,15 @@ fn run_intercept(argv0: const u8[:], cc_args: const u8[:][:]) -> i32 {
     clutch::serialize_layout_json(plan, new_layout);
     let _ = write_file_atomic(layout_path[..], new_layout[..]);
 
+    var common_rt_out: u8[>..] = [];
+    common_rt_out.append(build_dir[..]);
+    common_rt_out.append("/clutch_common_rt.h");
+
     var emit_res = clutch::EmitResult { .. };
     let emit_opts = clutch::EmitOptions {
         out_dir:               shard_work_dir[..],
-        header_include_rel:    "common_rt.h",
+        header_include_rel:    "clutch_common_rt.h",
+        common_rt_out_path:    common_rt_out[..],
         max_consts_shard_mb:   cfg.max_shard_mb,
         emit_files:            true,
         inject_shared_exports: false,
@@ -422,6 +427,7 @@ fn run_intercept(argv0: const u8[:], cc_args: const u8[:][:]) -> i32 {
         write_stderr(comp_err[..]);
         if !cfg.keep_shards {
             let _ = clutch_sys::remove_tree(shard_work_dir[..]);
+            let _ = delete_file(common_rt_out[..]);
         }
         return 1;
     }
@@ -435,6 +441,7 @@ fn run_intercept(argv0: const u8[:], cc_args: const u8[:][:]) -> i32 {
         write_stderr(link_err[..]);
         if !cfg.keep_shards {
             let _ = clutch_sys::remove_tree(shard_work_dir[..]);
+            let _ = delete_file(common_rt_out[..]);
         }
         return 1;
     }
@@ -452,6 +459,7 @@ fn run_intercept(argv0: const u8[:], cc_args: const u8[:][:]) -> i32 {
 
     if !cfg.keep_shards {
         let _ = clutch_sys::remove_tree(shard_work_dir[..]);
+        let _ = delete_file(common_rt_out[..]);
     }
 
     // Concise one-line summary on stderr.

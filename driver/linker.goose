@@ -216,7 +216,16 @@ fn link_objects(
             push_nul_arg(argv_nul, at_r[..]);
         }
         for i in parsed_args.link_flags.len {
-            push_nul_arg(argv_nul, clutch::path_ref_view(parsed_args.link_flags[i], parsed_args.path_arena));
+            let lf = clutch::path_ref_view(parsed_args.link_flags[i], parsed_args.path_arena);
+            if tc.abi_key[..] == "mingw-clang" && lf.len > 11 && clutch::starts_with(lf, "-Wl,") &&
+                ascii_starts_with_ci(lf[4..], "/stack:") {
+                var gnu_stack: u8[>..] = [];
+                gnu_stack.append("-Wl,--stack,");
+                gnu_stack.append(lf[11..]);
+                push_nul_arg(argv_nul, gnu_stack[..]);
+            } else {
+                push_nul_arg(argv_nul, lf);
+            }
         }
         var ld_rem: const u8[:] = cfg.ld_flags[..];
         while ld_rem.len > 0 {
@@ -245,7 +254,16 @@ fn link_objects(
             push_nul_arg(argv_nul, at_r[..]);
         }
         for i in parsed_args.link_flags.len {
-            push_nul_arg(argv_nul, clutch::path_ref_view(parsed_args.link_flags[i], parsed_args.path_arena));
+            let lf = clutch::path_ref_view(parsed_args.link_flags[i], parsed_args.path_arena);
+            if tc.abi_key[..] == "mingw-clang" && lf.len > 11 && clutch::starts_with(lf, "-Wl,") &&
+                ascii_starts_with_ci(lf[4..], "/stack:") {
+                var gnu_stack: u8[>..] = [];
+                gnu_stack.append("-Wl,--stack,");
+                gnu_stack.append(lf[11..]);
+                push_nul_arg(argv_nul, gnu_stack[..]);
+            } else {
+                push_nul_arg(argv_nul, lf);
+            }
         }
         var ld_rem: const u8[:] = cfg.ld_flags[..];
         while ld_rem.len > 0 {
