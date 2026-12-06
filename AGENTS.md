@@ -5,27 +5,67 @@ Rulebook for agents working in `clutch`. Keep this file under 13.5 KB.
 ## Architecture and package boundary
 
 `clutch` sits between unmodified `goose v2026.5+` and the C compiler (`gcc`,
-`clang`, `clang-cl`, `cl`) without patching or forking `goose`. Visibility is
-organized through package facades and namespaces:
+`clang`, `mingw-clang`, `clang-cl`, `cl`) without patching or forking `goose`.
+Visibility is organized through package facades and namespaces:
 
 - Public library facade: [`clutch.goose`](clutch.goose) exports
-  `namespace clutch;` (`core/*` now, plus `split/*` in later tasks). Keep
-  pure Goose parser, hash, config, and splitter modules isolated from OS/CLI
-  FFI bindings.
-- Internal CLI facade and shims: `cli.goose`, `cli.build`, and `bin.goose`
-  (added in later tasks) carry `namespace clutch_sys;` and
-  `namespace clutch_cli;` without polluting `clutch.goose`.
+  `namespace clutch;` (`core/*` and `split/*`). Keep pure Goose parser, hash,
+  path, config, and splitter modules isolated from OS/CLI FFI bindings.
+- Internal CLI facade and shims: [`cli.goose`](cli.goose),
+  [`cli.build`](cli.build), and [`bin.goose`](bin.goose) carry
+  `namespace clutch_sys;` (`sys/*`, `shim/*`) and `namespace clutch_cli;`
+  (`driver/*`, `cmd/*`) without polluting `clutch.goose`.
+- Zed LSP configuration: [`.zed/settings.json`](.zed/settings.json) lists
+  `["clutch.goose", "cli.goose", "bin.goose"]` as `entryFiles`. Keep every
+  `.goose` module transitively imported by those entrypoints and check for zero
+  `goose check` diagnostics.
 
-Current modules:
+Module map:
 
 - [`core/bytes.goose`](core/bytes.goose): zero-copy byte slice comparisons,
-  substring and line scanning, ASCII trimming, integer parsing, decimal/hex/JSON
+  substring/line scanning, ASCII trimming, integer parsing, decimal/hex/JSON
   formatting, wildcard glob matching, and slash normalization.
+- [`core/path.goose`](core/path.goose): overflow-safe `PathRef` (inline up to
+  256 B) and `PathOverflowArena` spill storage (up to 65,536 B) so file paths
+  are never silently truncated.
 - [`core/hash.goose`](core/hash.goose): 64-bit FNV-1a and streaming FIPS 180-4
   SHA-256 (`sha256`, `sha256_hex`, `sha256_hex16`).
 - [`core/config.goose`](core/config.goose): `clutch.toml` streaming parser,
   upward config discovery (`load_config`), `CLUTCH_*` environment overrides, and
   profile specificity matching (`resolve_ns_rule`).
+- [`split/scanner.goose`](split/scanner.goose): zero-copy `Span` C lexical
+  scanner and Goose C section/declaration parser (separate and standalone
+  runtime, `#if GS_SIMD`, `#line`, `dllexport`, `gs_dl*`).
+- [`split/canon.goose`](split/canon.goose): content-addressed constant
+  canonicalizer (`gs_kc_*`, `gs_kf_*`, `gs_kl_*`) and cross-TU packed struct
+  naming.
+- [`split/type_closure.goose`](split/type_closure.goose): O(V+E) transitive
+  `tdecls` dependency graph (including forward decls, recursive types, and
+  anonymous `enum` enumerators).
+- [`split/partition.goose`](split/partition.goose): injective Goose namespace
+  extractor (`ns_fn_g<len>`), sticky power-of-2 byte-budget sub-sharding, and
+  tiny-namespace coalescing.
+- [`split/emit.goose`](split/emit.goose): single-buffer streaming shard emitter
+  (`common_rt.h`, `gs_runtime.c`, `gs_consts_*.c`, `gs_data.c`, per-shard
+  filtered `tdecls`/`ext_protos`/`protos`/`fns`, `gs_entry.c`).
+- [`shim/common.h`](shim/common.h), [`shim/proc.c`](shim/proc.c),
+  [`shim/fs.c`](shim/fs.c), [`sys/proc.goose`](sys/proc.goose),
+  [`sys/fs.goose`](sys/fs.goose): cross-platform C11 process pool with RSS
+  accounting, atomic file ops, sorted directory walks, and COFF/BigObj/ELF64/
+  Mach-O 64 object section reader.
+- [`driver/argv.goose`](driver/argv.goose),
+  [`driver/toolchain.goose`](driver/toolchain.goose),
+  [`driver/cache.goose`](driver/cache.goose),
+  [`driver/linker.goose`](driver/linker.goose),
+  [`driver/pool.goose`](driver/pool.goose): dual-style (`cc`/`msvc`) argv
+  parser, compiler/linker/shim discovery, SHA-256 `.o` cache, `@objs.rsp`
+  linker, and RAM-aware parallel compiler pool.
+- [`cmd/build_cmd.goose`](cmd/build_cmd.goose),
+  [`cmd/bloat_cmd.goose`](cmd/bloat_cmd.goose),
+  [`cmd/export_cmd.goose`](cmd/export_cmd.goose),
+  [`cmd/dll_cmd.goose`](cmd/dll_cmd.goose),
+  [`cmd/cache_cmd.goose`](cmd/cache_cmd.goose): CLI subcommands and transparent
+  `--cc` / `GOOSE_CC` interception pipeline.
 
 ## Goose language rules and memory discipline
 
@@ -35,8 +75,11 @@ Current modules:
   Multi-growable containers must use `root struct` and pass by reference
   (`ClutchConfig&`).
 - Array element structs: structs stored inside `T[>..]` (`ProfileRule`,
-  `DllTarget`) must contain fixed-size fields (`u8[..N]`, `i64`, `bool`, or
-  arena offsets), never `u8[>..]` or `T[>..]`.
+  `DllTarget`, `DeclItem`, `ShardPlan`, `EmittedShard`, `ShardMeta`) must
+  contain fixed-size fields (`u8[..N]`, `i64`, `bool`, `Span`, or `PathRef`),
+  never `u8[>..]` or `T[>..]`.
+- File paths: always use `PathRef` + `PathOverflowArena` in Goose structs and
+  stack-with-heap-fallback buffers in C shims; never silently truncate paths.
 - References and loops: use `.=` to bind an element reference in place and
   `for &x in xs` when iterating structs to avoid copies.
 - Slice provenance:
@@ -49,26 +92,29 @@ Current modules:
     use `i64`. Narrowing uses `as` (checked) or `as!` (unchecked).
   - `std` provides `min(a, b)`, `max(a, b)`, and `rotr(x, n)`.
   - `assert(cond)` takes one argument. `print` concatenates without spaces.
-- Reuse [`core/bytes.goose`](core/bytes.goose) helpers instead of writing ad-hoc
-  line loops, integer parsers, globs, or slash normalizers.
+- Reuse [`core/bytes.goose`](core/bytes.goose) and
+  [`core/path.goose`](core/path.goose) helpers instead of duplicating scanners
+  or path buffers.
 - Keep `// SPDX-License-Identifier: Apache-2.0` at the top of every `.goose`
-  and `.c` file, and use Unix LF (`\n`) line endings.
+  and `.c` file, leave `LICENSE` verbatim Apache-2.0, and use Unix LF (`\n`).
 
 ## Verification gates
 
-Format locally, and run Goose checks and tests on the remote laptop via
-`laptop-run -- ...` (falling back locally only if `laptop` is unreachable):
+Format locally, and run Goose checks, C shim warning checks, builds, and tests
+on the remote laptop via `laptop-run -- ...` (falling back locally only if
+`laptop` is unreachable):
 
 ```powershell
 goose format --check .
 laptop-run -- just check
+laptop-run -- just build
 laptop-run -- just test
 ```
 
 ## Commits and style
 
 - Never patch or fork `goose`.
-- Follow Conventional Commits (`feat:`, `fix:`, `refactor:`, `test:`, `chore:`)
-  and keep history linear.
-- Start replies with technical facts, use sentence-case headings and straight
-  quotes, and keep `/.superpowers/` ignored in `.gitignore`.
+- Follow Conventional Commits (`feat:`, `fix:`, `refactor:`, `test:`, `chore:`,
+  `docs:`) and keep history linear.
+- Keep `/.superpowers/` ignored in `.gitignore` and leave
+  `docs/superpowers/.gitignore` untouched.

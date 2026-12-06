@@ -50,3 +50,14 @@ fmt:
 # Verify Goose source formatting without modifying files
 fmt-check:
     goose format --check .
+
+# Syntax- and warning-check native C11 shims with -Wall -Wextra -Werror
+[unix]
+shim-check:
+    gcc -std=c11 -Wall -Wextra -Werror -fsyntax-only shim/proc.c shim/fs.c
+    if command -v clang >/dev/null 2>&1; then clang -std=c11 -Wall -Wextra -Werror -fsyntax-only shim/proc.c shim/fs.c; fi
+
+[windows]
+shim-check:
+    gcc -std=c11 -Wall -Wextra -Werror -fsyntax-only shim/proc.c shim/fs.c; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    $cl = Get-Command clang -ErrorAction SilentlyContinue; $gc = Get-Command gcc -ErrorAction SilentlyContinue; if ($cl -and $gc) { $mr = Split-Path (Split-Path $gc.Source); if (Test-Path "$mr\x86_64-w64-mingw32") { clang --target=x86_64-w64-mingw32 --sysroot="$mr" -std=c11 -Wall -Wextra -Werror -fsyntax-only shim/proc.c shim/fs.c; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } } }
