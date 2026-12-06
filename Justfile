@@ -51,13 +51,53 @@ fmt:
 fmt-check:
     goose format --check .
 
+# Check LICENSE, NOTICE, and SPDX Apache-2.0 source headers
+[unix]
+license-check:
+    python3 tools/licensing.py --check
+
+[windows]
+license-check:
+    python tools/licensing.py --check
+
+# Apply missing SPDX Apache-2.0 source headers
+[unix]
+license-fix:
+    python3 tools/licensing.py --fix
+
+[windows]
+license-fix:
+    python tools/licensing.py --fix
+
+# Format C11 shims with clang-format when installed
+[unix]
+clang-fmt:
+    if command -v clang-format >/dev/null 2>&1; then clang-format -i shim/*.c shim/*.h; else echo "clang-format not found; skipping"; fi
+
+[windows]
+clang-fmt:
+    if (Get-Command clang-format -ErrorAction SilentlyContinue) { Get-ChildItem shim\*.c, shim\*.h | ForEach-Object { clang-format -i $_.FullName; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } } } else { Write-Host "clang-format not found; skipping" }
+
+# Verify C11 shim formatting with clang-format when installed
+[unix]
+clang-fmt-check:
+    if command -v clang-format >/dev/null 2>&1; then clang-format --dry-run --Werror shim/*.c shim/*.h; else echo "clang-format not found; skipping"; fi
+
+[windows]
+clang-fmt-check:
+    if (Get-Command clang-format -ErrorAction SilentlyContinue) { Get-ChildItem shim\*.c, shim\*.h | ForEach-Object { clang-format --dry-run --Werror $_.FullName; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } } } else { Write-Host "clang-format not found; skipping" }
+
 # Syntax- and warning-check native C11 shims with -Wall -Wextra -Werror
 [unix]
 shim-check:
-    gcc -std=c11 -Wall -Wextra -Werror -fsyntax-only shim/proc.c shim/fs.c
+    if command -v gcc >/dev/null 2>&1; then gcc -std=c11 -Wall -Wextra -Werror -fsyntax-only shim/proc.c shim/fs.c; fi
     if command -v clang >/dev/null 2>&1; then clang -std=c11 -Wall -Wextra -Werror -fsyntax-only shim/proc.c shim/fs.c; fi
+    if ! command -v gcc >/dev/null 2>&1 && ! command -v clang >/dev/null 2>&1; then echo "No C compiler (gcc or clang) found" >&2; exit 1; fi
 
 [windows]
 shim-check:
     gcc -std=c11 -Wall -Wextra -Werror -fsyntax-only shim/proc.c shim/fs.c; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     $cl = Get-Command clang -ErrorAction SilentlyContinue; $gc = Get-Command gcc -ErrorAction SilentlyContinue; if ($cl -and $gc) { $mr = Split-Path (Split-Path $gc.Source); if (Test-Path "$mr\x86_64-w64-mingw32") { clang --target=x86_64-w64-mingw32 --sysroot="$mr" -std=c11 -Wall -Wextra -Werror -fsyntax-only shim/proc.c shim/fs.c; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } } }
+
+# Run full local CI gate (formatting, licensing, C shims, typecheck, build, tests)
+ci: fmt-check license-check shim-check check build test

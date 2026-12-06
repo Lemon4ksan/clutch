@@ -1266,7 +1266,10 @@ int32_t clutch_find_on_path(clutch_bytes_ro name, clutch_bytes_ro skip_dir,
             while (*cur && !found) {
                 wchar_t *semi = wcschr(cur, L';');
                 size_t seg_len = semi ? (size_t)(semi - cur) : wcslen(cur);
-                while (seg_len > 0 && (cur[0] == L' ' || cur[0] == L'\t')) { cur++; seg_len--; }
+                while (seg_len > 0 && (cur[0] == L' ' || cur[0] == L'\t')) {
+                    cur++;
+                    seg_len--;
+                }
                 while (seg_len > 0 && (cur[seg_len - 1] == L' ' || cur[seg_len - 1] == L'\t')) seg_len--;
                 if (seg_len >= 2 && cur[0] == L'"' && cur[seg_len - 1] == L'"') {
                     cur++;

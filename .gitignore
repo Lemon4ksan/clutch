@@ -1,6 +1,6 @@
 # Build & binaries
-/bin/
-/build/
+bin/
+build/
 *.exe
 *.dll
 *.so
@@ -14,10 +14,14 @@
 *.ilk
 *.tmp
 
+# Python tooling
+__pycache__/
+*.py[codz]
+.ruff_cache/
+
 # Tool & agent scratch
 /.lit/
 /.superpowers/
 /.worktrees/
-.clutch-layout.json
-.clutch-last-build.json
+.clutch-*
 *.clutch-stamp

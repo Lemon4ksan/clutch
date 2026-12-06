@@ -112,7 +112,9 @@ int32_t clutch_mkdir_p(clutch_bytes_ro path) {
     DWORD final_attrs = GetFileAttributesW(buf);
     free(buf);
     return (final_attrs != INVALID_FILE_ATTRIBUTES &&
-            (final_attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) ? 1 : 0;
+            (final_attrs & FILE_ATTRIBUTE_DIRECTORY) != 0)
+               ? 1
+               : 0;
 #else
     clutch_cstr c_in;
     if (!clutch_cstr_init(&c_in, path) || c_in.len == 0) {
