@@ -506,8 +506,9 @@ fn cmd_dll(args: const u8[:][:]) -> i32 {
     var force = false;
     var dll_debug = false;
 
+    let argc = args.len;
     var i: i64 = 1;
-    while i < args.len {
+    while i < argc {
         let a = args[i];
         if a == "--force" {
             force = true;

@@ -15,9 +15,7 @@ fn print_init_help() {
 
 fn cmd_init(args: const u8[:][:]) -> i32 {
     var force = false;
-    var i: i64 = 0;
-    while i < args.len {
-        let a = args[i];
+    for a in args {
         if a == "--" {
             break;
         }
@@ -27,7 +25,6 @@ fn cmd_init(args: const u8[:][:]) -> i32 {
         }
         if a == "--force" || a == "-f" {
             force = true;
-            i++;
             continue;
         }
         write_stderr("clutch init: unknown option: ");

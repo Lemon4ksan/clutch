@@ -96,10 +96,6 @@ struct Sha256 {
     total_bytes: u64    = 0,
 }
 
-fn sha256_init(s: Sha256&) {
-    s = Sha256 { .. };
-}
-
 fn sha256_update(s: Sha256&, data: const u8[:]) {
     guard data.len > 0 else { return; }
     s.total_bytes += data.len as u64;

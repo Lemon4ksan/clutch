@@ -71,8 +71,10 @@ fn json_extract_i64_field(line: const u8[:], key: const u8[:]) -> i64 {
     guard start >= 0 && start <= line.len else { return 0; }
     let rem = clutch::trim_ascii(line[start..]);
     var end: i64 = 0;
-    while end < rem.len && (clutch::is_ascii_digit(rem[end]) || (end == 0 && rem[end] == '-')) {
-        end++;
+    for k in rem.len {
+        let ch = rem[k];
+        if !(clutch::is_ascii_digit(ch) || (k == 0 && ch == '-')) { break; }
+        end = k + 1;
     }
     guard end > 0 && end <= rem.len else { return 0; }
     let v, ok = clutch::parse_i64(rem[..end]);
@@ -89,10 +91,14 @@ fn json_extract_str_field(line: const u8[:], key: const u8[:], out: u8[..128]&) 
     guard start >= 0 && start <= line.len else { return; }
     let rem = line[start..];
     var i: i64 = 0;
-    while i < rem.len && clutch::is_ascii_space(rem[i]) { i++; }
+    for k in rem.len {
+        if !clutch::is_ascii_space(rem[k]) { break; }
+        i = k + 1;
+    }
     guard i < rem.len && rem[i] == '"' else { return; }
     i++;
-    while i < rem.len {
+    let rlen = rem.len;
+    while i < rlen {
         let ch = rem[i];
         if ch == '"' { break; }
         if ch == '\\' {
@@ -187,15 +193,16 @@ fn row_sort_key(r: const NsBloatRow&, sort_by: const u8[:]) -> i64 {
 }
 
 fn sort_ns_rows(rows: NsBloatRow[>..]&, sort_by: const u8[:], use_abs: bool) {
-    var gap: i64 = rows.len / 2;
+    let n = rows.len;
+    var gap: i64 = n / 2;
     while gap > 0 {
-        var i: i64 = gap;
-        while i < rows.len {
+        for i in gap..n {
             let cur = rows[i];
             let raw_k = row_sort_key(cur, sort_by);
             let cur_k = if use_abs { i64_abs(raw_k) } else { raw_k };
             var j: i64 = i;
-            while j >= gap && j < rows.len {
+            let lim = rows.len;
+            while j >= gap && j < lim {
                 let prev_idx = j - gap;
                 guard prev_idx >= 0 && prev_idx < rows.len else { break; }
                 let prev_raw = row_sort_key(rows[prev_idx], sort_by);
@@ -205,21 +212,21 @@ fn sort_ns_rows(rows: NsBloatRow[>..]&, sort_by: const u8[:], use_abs: bool) {
                 j = prev_idx;
             }
             if j >= 0 && j < rows.len { rows[j] = cur; }
-            i++;
         }
         gap /= 2;
     }
 }
 
 fn sort_spec_rows_abs(specs: SpecFamRow[>..]&) {
-    var gap: i64 = specs.len / 2;
+    let n = specs.len;
+    var gap: i64 = n / 2;
     while gap > 0 {
-        var i: i64 = gap;
-        while i < specs.len {
+        for i in gap..n {
             let cur = specs[i];
             let cur_k = i64_abs(cur.c_bytes);
             var j: i64 = i;
-            while j >= gap && j < specs.len {
+            let lim = specs.len;
+            while j >= gap && j < lim {
                 let prev_idx = j - gap;
                 guard prev_idx >= 0 && prev_idx < specs.len else { break; }
                 if i64_abs(specs[prev_idx].c_bytes) >= cur_k { break; }
@@ -227,7 +234,6 @@ fn sort_spec_rows_abs(specs: SpecFamRow[>..]&) {
                 j = prev_idx;
             }
             if j >= 0 && j < specs.len { specs[j] = cur; }
-            i++;
         }
         gap /= 2;
     }
@@ -1029,8 +1035,9 @@ fn cmd_bloat(args: const u8[:][:]) -> i32 {
     var build_args_arena = clutch::PathOverflowArena { .. };
     var build_args: clutch::PathRef[>..] = [];
 
+    let argc = args.len;
     var i: i64 = 0;
-    while i < args.len {
+    while i < argc {
         let a = args[i];
         if a == "-h" || a == "--help" {
             print_bloat_help();

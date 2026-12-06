@@ -366,13 +366,14 @@ fn cache_prune(
     }
 
     // Sort oldest mtime first (simple shell sort, O(n log^2 n), no recursion).
-    var gap: i64 = items.len / 2;
+    let n_items = items.len;
+    var gap: i64 = n_items / 2;
     while gap > 0 {
-        var i: i64 = gap;
-        while i < items.len {
+        for i in gap..n_items {
             let cur = items[i];
             var j: i64 = i;
-            while j >= gap && j < items.len {
+            let lim = items.len;
+            while j >= gap && j < lim {
                 let prev = j - gap;
                 if prev < 0 || prev >= items.len || items[prev].mtime <= cur.mtime { break; }
                 items[j] = items[prev];
@@ -381,7 +382,6 @@ fn cache_prune(
             if j >= 0 && j < items.len {
                 items[j] = cur;
             }
-            i++;
         }
         gap /= 2;
     }

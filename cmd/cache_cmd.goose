@@ -79,8 +79,9 @@ fn cmd_cache(args: const u8[:][:]) -> i32 {
     if sub == "prune" {
         var max_gb:   i64 = 4;
         var max_days: i64 = 14;
-        var i:        i64 = 1;
-        while i < args.len {
+        let argc = args.len;
+        var i: i64 = 1;
+        while i < argc {
             if args[i] == "--max-gb" && i + 1 < args.len {
                 let v, ok = clutch::parse_i64(args[i + 1]);
                 if ok && v >= 0 { max_gb = v; }

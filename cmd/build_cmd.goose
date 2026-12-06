@@ -285,8 +285,9 @@ fn exec_passthrough(
     var orig_obj_dst: u8[>..] = [];
     var tmp_obj_dst:  u8[>..] = [];
 
+    let orig_argc = orig_args.len;
     var oi: i64 = 0;
-    while oi < orig_args.len {
+    while oi < orig_argc {
         let a = orig_args[oi];
         if is_comp && tc.style == STYLE_CC && (a == "-L" || a == "-l" || a == "-Xlinker") && oi + 1 < orig_args.len {
             oi += 2;
@@ -768,8 +769,9 @@ fn cmd_build_impl(args: const u8[:][:], forced_out_path: const u8[:]) -> i32 {
     var has_g_or_debug = false;
     var after_dd = false;
 
+    let argc = args.len;
     var i: i64 = 0;
-    while i < args.len {
+    while i < argc {
         let a = args[i];
         if after_dd {
             push_arg_ref(goose_args, goose_args_arena, a);
@@ -1010,8 +1012,9 @@ fn cmd_run(args: const u8[:][:]) -> i32 {
     var src_idx:           i64 = -1;
     var out_idx:           i64 = -1;
     var explicit_o_inline: i64 = -1;
-    var i:                 i64 = 0;
-    while i < build_args.len {
+    let b_argc = build_args.len;
+    var i: i64 = 0;
+    while i < b_argc {
         let a = build_args[i];
         if a == "-o" && i + 1 < build_args.len {
             out_idx = i + 1;

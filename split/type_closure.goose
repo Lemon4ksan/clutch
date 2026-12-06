@@ -128,8 +128,10 @@ fn tg_register_def(tg: TypeGraph&, src: const u8[:], name_sp: Span, tdecl_idx: i
         if head >= tg.defs.len { return; }
         if tg.defs[head].hash == h && span_slice(src, tg.defs[head].name) == name {
             // Avoid duplicate (name, tdecl_idx) registration.
+            let n_defs = tg.defs.len;
             var cur = head;
-            while cur >= 0 && cur < tg.defs.len {
+            while cur >= 0 && cur < n_defs {
+                if cur >= tg.defs.len { break; }
                 if tg.defs[cur].tdecl_idx == tdecl_idx { return; }
                 cur = tg.defs[cur].next_same;
             }
@@ -155,7 +157,8 @@ fn register_tdecl_names(tg: TypeGraph&, src: const u8[:], decl: const DeclItem&,
     var is_enum = false;
     var want_enumerator = false;
     var last_top_id = Span { .. };
-    while pos >= 0 && pos < lim && pos < src.len {
+    while pos >= 0 && pos < lim {
+        if pos >= src.len { break; }
         let c = src[pos];
         if c == '{' {
             brace++;
@@ -250,8 +253,10 @@ fn build_type_graph(src: const u8[:], parsed: const ParsedC&, out: TypeGraph&) {
             if id_sp.end <= id_sp.start { break; }
             let id = span_slice(src, id_sp);
             if is_c_type_keyword(id) { continue; }
+            let n_defs = out.defs.len;
             var cur = tg_lookup_head(out, src, id);
-            while cur >= 0 && cur < out.defs.len {
+            while cur >= 0 && cur < n_defs {
+                if cur >= out.defs.len { break; }
                 let target = out.defs[cur].tdecl_idx;
                 if target >= 0 && target < seen_stamp.len && target != i && seen_stamp[target] != i {
                     seen_stamp[target] = i;
@@ -271,8 +276,10 @@ fn seed_type_name(
     visited: u8[>..]&,
     queue:   i64[>..]&,
 ) {
+    let n_defs = tg.defs.len;
     var cur = tg_lookup_head(tg, src, name);
-    while cur >= 0 && cur < tg.defs.len {
+    while cur >= 0 && cur < n_defs {
+        if cur >= tg.defs.len { break; }
         let ti = tg.defs[cur].tdecl_idx;
         if ti >= 0 && ti < visited.len && visited[ti] == 0 {
             visited[ti] = 1;
@@ -302,10 +309,11 @@ fn heap_push_tdecl(
     node:    i64,
 ) {
     heap.push(node);
-    var cur = heap.len - 1;
-    while cur > 0 && cur < heap.len {
+    let hlen = heap.len;
+    var cur = hlen - 1;
+    while cur > 0 && cur < hlen {
         let par = (cur - 1) / 2;
-        if par < 0 || par >= heap.len { break; }
+        if cur >= heap.len || par < 0 || par >= heap.len { break; }
         if heap_node_lt(orig_id, tg, src, heap[cur], heap[par]) {
             let tmp = heap[cur];
             heap[cur] = heap[par];
@@ -329,10 +337,11 @@ fn heap_pop_tdecl(
     heap.pop();
     if heap.len > 0 {
         heap[0] = last;
+        let hlen = heap.len;
         var cur: i64 = 0;
-        while cur >= 0 && cur < heap.len {
+        while cur >= 0 && cur < hlen {
             let l = cur * 2 + 1;
-            if l < 0 || l >= heap.len { break; }
+            if cur >= heap.len || l < 0 || l >= heap.len { break; }
             let r = l + 1;
             var best = l;
             if r < heap.len && heap_node_lt(orig_id, tg, src, heap[r], heap[l]) {
@@ -468,7 +477,8 @@ fn finish_type_closure_bfs(
 
     // BFS over `TypeGraph` using an `i64` cursor (Goose slice-provenance safe).
     var q_head: i64 = 0;
-    while q_head < queue.len {
+    while q_head >= 0 {
+        if q_head >= queue.len { break; }
         let u = queue[q_head];
         q_head++;
         if u < 0 || u >= tg.edge_ranges.len { continue; }
@@ -487,20 +497,9 @@ fn finish_type_closure_bfs(
     topo_sort_visited_tdecls_lex(tg, src, visited[..], out_indices);
 }
 
-// Computes the minimal transitive closure of `tdecls` indices required by `seed_ids`
-// (always pinning `gs_rhdr`, `gs_rref`, `sl_u8` when present), returned in
+// Computes the minimal transitive closure of `tdecls` indices required by newline-separated
+// `seed_blob` (always pinning `gs_rhdr`, `gs_rref`, `sl_u8` when present), returned in
 // deterministic lexicographical topological order.
-fn compute_type_closure(tg: const TypeGraph&, src: const u8[:], seed_ids: const u8[:][:], out_indices: i64[>..]&) {
-    out_indices.clear();
-    if tg.tdecl_count <= 0 { return; }
-    var visited: u8[>..] = [];
-    for _ in tg.tdecl_count { visited.push(0); }
-    var queue: i64[>..] = [];
-    for i in seed_ids.len { seed_type_name(tg, src, seed_ids[i], visited, queue); }
-    finish_type_closure_bfs(tg, src, visited, queue, out_indices);
-}
-
-// Overload taking an index-based seed list (`u8[>..]` newline-separated identifiers) for zero-alloc streaming emitters.
 fn compute_type_closure_blob(tg: const TypeGraph&, src: const u8[:], seed_blob: const u8[:], out_indices: i64[>..]&) {
     out_indices.clear();
     if tg.tdecl_count <= 0 { return; }

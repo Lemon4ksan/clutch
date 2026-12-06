@@ -296,8 +296,9 @@ fn run_export_codegen(
         push_nul_arg(g_argv, hdr_out[..]);
     }
     var seen_src = false;
+    let argc = args.len;
     var i: i64 = 0;
-    while i < args.len {
+    while i < argc {
         let a = args[i];
         if (a == "-o" || a == "--lib" || a == "--max-shard-mb") && i + 1 < args.len {
             i += 2;
@@ -444,8 +445,9 @@ fn cmd_export(args: const u8[:][:]) -> i32 {
     var want_ccdb = true;
     var max_shard_mb: i64 = 4;
 
+    let argc = args.len;
     var i: i64 = 0;
-    while i < args.len {
+    while i < argc {
         let a = args[i];
         if a == "-o" && i + 1 < args.len {
             out_idx = i + 1;

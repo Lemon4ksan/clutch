@@ -251,18 +251,18 @@ fn build_partition_plan(
     // Sort groups by namespace name for deterministic shard order.
     var g_order: i64[>..] = [];
     for i in groups.len { g_order.push(i); }
-    var gap: i64 = g_order.len / 2;
+    let gn = g_order.len;
+    var gap: i64 = gn / 2;
     while gap > 0 {
-        var i: i64 = gap;
-        while i >= 0 && i < g_order.len {
+        for i in gap..gn {
             let cur = g_order[i];
             if cur < 0 || cur >= groups.len {
-                i++;
                 continue;
             }
             let cur_ns = path_ref_view(groups[cur].ns, out.ns_arena);
             var j: i64 = i;
-            while j >= gap && j < g_order.len {
+            let lim = g_order.len;
+            while j >= gap && j < lim {
                 let jg = j - gap;
                 if jg < 0 || jg >= g_order.len { break; }
                 let prev_g = g_order[jg];
@@ -272,7 +272,6 @@ fn build_partition_plan(
                 j = jg;
             }
             if j >= 0 && j < g_order.len { g_order[j] = cur; }
-            i++;
         }
         gap /= 2;
     }

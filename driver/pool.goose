@@ -426,12 +426,13 @@ fn compile_shards_parallel(
     }
 
     let t0 = clock_ns();
+    let n_miss = miss_indices.len;
     var next_miss: i64 = 0;
     var active:    i64 = 0;
     var failed = false;
 
-    while next_miss < miss_indices.len || active > 0 {
-        while !failed && active < max_workers && next_miss < miss_indices.len {
+    while next_miss < n_miss || active > 0 {
+        while !failed && active < max_workers && next_miss < n_miss {
             // Find free slot.
             var free_slot: i64 = -1;
             for sl in slots.len {

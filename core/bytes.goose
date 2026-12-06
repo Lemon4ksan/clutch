@@ -236,12 +236,14 @@ fn glob_match(pat: const u8[:], text: const u8[:]) -> bool {
     var has_star: bool = false;
     var star_pi:  i64  = 0;
     var star_ti:  i64  = 0;
+    let tlen = text.len;
+    let plen = pat.len;
 
-    while ti >= 0 && ti < text.len {
-        if pi >= 0 && pi < pat.len && (pat[pi] == '?' || pat[pi] == text[ti]) {
+    while ti >= 0 && ti < tlen {
+        if pi >= 0 && pi < plen && (pat[pi] == '?' || pat[pi] == text[ti]) {
             pi++;
             ti++;
-        } else if pi >= 0 && pi < pat.len && pat[pi] == '*' {
+        } else if pi >= 0 && pi < plen && pat[pi] == '*' {
             has_star = true;
             star_pi = pi + 1;
             star_ti = ti;
@@ -254,10 +256,10 @@ fn glob_match(pat: const u8[:], text: const u8[:]) -> bool {
             return false;
         }
     }
-    while pi >= 0 && pi < pat.len && pat[pi] == '*' {
+    while pi >= 0 && pi < plen && pat[pi] == '*' {
         pi++;
     }
-    return pi == pat.len;
+    return pi == plen;
 }
 
 fn normalize_slashes<B>(s: const u8[:], out: B&) {

@@ -355,13 +355,14 @@ fn decl_idx_gt(src: const u8[:], sc: const SpecCanonTable&, items: const DeclIte
 }
 
 fn sort_decl_indices(src: const u8[:], sc: const SpecCanonTable&, items: const DeclItem[:], use_spec: bool, order: i64[>..]&) {
-    var gap: i64 = order.len / 2;
+    let n = order.len;
+    var gap: i64 = n / 2;
     while gap > 0 {
-        var i: i64 = gap;
-        while i < order.len {
+        for i in gap..n {
             let cur = order[i];
             var j: i64 = i;
-            while j >= gap && j < order.len {
+            let lim = order.len;
+            while j >= gap && j < lim {
                 let prev = j - gap;
                 if prev < 0 || prev >= order.len { break; }
                 if !decl_idx_gt(src, sc, items, use_spec, order[prev], cur) { break; }
@@ -369,7 +370,6 @@ fn sort_decl_indices(src: const u8[:], sc: const SpecCanonTable&, items: const D
                 j = prev;
             }
             if j >= 0 && j < order.len { order[j] = cur; }
-            i++;
         }
         gap /= 2;
     }
@@ -557,8 +557,9 @@ fn emit_fn_unit_header_rewritten(
     if (f.flags & FLAG_SIMD) != 0 {
         // Find the last `#endif` before the dispatcher function body.
         var last_endif: i64 = -1;
-        var pos:        i64 = 0;
-        while pos >= 0 && pos < rewritten.len {
+        let rlen = rewritten.len;
+        var pos: i64 = 0;
+        while pos >= 0 && pos < rlen {
             let nl = index_of_byte(rewritten[pos..], '\n');
             let le = if nl >= 0 && pos + nl <= rewritten.len { pos + nl } else { rewritten.len };
             let lt = trim_ascii(span_slice(rewritten, Span { start: pos, end: le }));
@@ -627,20 +628,20 @@ fn build_spec_families_json(src: const u8[:], parsed: const ParsedC&, out: u8[>.
     }
 
     // Sort by c_bytes descending (shell sort).
-    var gap: i64 = fams.len / 2;
+    let n_fams = fams.len;
+    var gap: i64 = n_fams / 2;
     while gap > 0 {
-        var i: i64 = gap;
-        while i < fams.len {
+        for i in gap..n_fams {
             let cur = fams[i];
             var j: i64 = i;
-            while j >= gap && j < fams.len {
+            let lim = fams.len;
+            while j >= gap && j < lim {
                 let prev = j - gap;
                 if prev < 0 || prev >= fams.len || fams[prev].c_bytes >= cur.c_bytes { break; }
                 fams[j] = fams[prev];
                 j = prev;
             }
             if j >= 0 && j < fams.len { fams[j] = cur; }
-            i++;
         }
         gap /= 2;
     }
@@ -708,13 +709,14 @@ fn emit_sorted_ext_group(
 fn sort_canon_order(canon: const CanonTable&, c_order: i64[>..]&) {
     c_order.clear();
     for i in canon.entries.len { c_order.push(i); }
-    var cg: i64 = c_order.len / 2;
+    let cn = c_order.len;
+    var cg: i64 = cn / 2;
     while cg > 0 {
-        var i: i64 = cg;
-        while i < c_order.len {
+        for i in cg..cn {
             let cur = c_order[i];
             var j: i64 = i;
-            while j >= cg && j < c_order.len {
+            let lim = c_order.len;
+            while j >= cg && j < lim {
                 let prev = j - cg;
                 if prev < 0 || prev >= c_order.len { break; }
                 let pa = c_order[prev];
@@ -724,7 +726,6 @@ fn sort_canon_order(canon: const CanonTable&, c_order: i64[>..]&) {
                 j = prev;
             }
             if j >= 0 && j < c_order.len { c_order[j] = cur; }
-            i++;
         }
         cg /= 2;
     }

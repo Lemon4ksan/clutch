@@ -190,8 +190,9 @@ fn parse_toml_string(raw: const u8[:], out: u8[>..]&) -> bool {
 
     if t[0] == '"' && t[t.len - 1] == '"' {
         let inner = t[1..t.len - 1];
+        let ilen = inner.len;
         var i: i64 = 0;
-        while i < inner.len {
+        while i < ilen {
             let c = inner[i];
             if c == '"' {
                 return false;
@@ -589,8 +590,9 @@ fn parse_config_toml_into(text: const u8[:], cfg: ClutchConfig&) -> bool {
     var kbuf:        u8[>..]  = [];
     var vbuf:        u8[>..]  = [];
     var joined:      u8[>..]  = [];
+    let tlen = text.len;
 
-    while pos < text.len {
+    while pos < tlen {
         let raw_line = next_line_cursor(text, pos);
         let line, ok_line = strip_toml_comment(raw_line);
         guard ok_line else { return false; }

@@ -110,8 +110,9 @@ fn is_msvc_link_only_flag(arg: const u8[:]) -> bool {
 }
 
 fn parse_cc_style_argv(args: const u8[:][:], out: ParsedCCArgs&) {
+    let argc = args.len;
     var i: i64 = 0;
-    while i < args.len {
+    while i < argc {
         let arg = args[i];
         if arg == "--version" || arg == "-V" || arg == "-dumpversion" || arg == "-dumpmachine" ||
             (arg == "-v" && args.len == 1) {
@@ -159,9 +160,10 @@ fn parse_cc_style_argv(args: const u8[:][:], out: ParsedCCArgs&) {
 }
 
 fn parse_msvc_style_argv(args: const u8[:][:], out: ParsedCCArgs&) {
+    let argc = args.len;
     var i:            i64  = 0;
     var in_link_tail: bool = false;
-    while i < args.len {
+    while i < argc {
         let arg = args[i];
         if in_link_tail {
             push_arg_ref(out.link_flags, out.path_arena, arg);

@@ -109,8 +109,8 @@ fn test_bytes_helpers() {
     assert(buf == "\\u0001\\b\\f");
 
     buf.clear();
-    clutch::normalize_slashes("D:\\gooseProjects\\clutch\\core\\bytes.goose", buf);
-    assert(buf == "D:/gooseProjects/clutch/core/bytes.goose");
+    clutch::normalize_slashes("C:\\projects\\clutch\\core\\bytes.goose", buf);
+    assert(buf == "C:/projects/clutch/core/bytes.goose");
 
     var fixed_out: u8[..64] = [];
     clutch::append_u64(fixed_out, 77);
