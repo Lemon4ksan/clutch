@@ -328,8 +328,18 @@ int32_t clutch_copy_file(clutch_bytes_ro src, clutch_bytes_ro dst) {
         return 0;
     }
     mode_t mode = st.st_mode & 0777;
-    int out_fd = open(c_dst.ptr, O_WRONLY | O_CREAT | O_TRUNC, mode);
+    int out_fd = open(c_dst.ptr, O_WRONLY | O_CREAT, mode);
     if (out_fd < 0) {
+        close(in_fd);
+        clutch_cstr_free(&c_dst);
+        clutch_cstr_free(&c_src);
+        return 0;
+    }
+    struct stat dst_st;
+    if (fstat(out_fd, &dst_st) != 0 || S_ISDIR(dst_st.st_mode) ||
+        (st.st_dev == dst_st.st_dev && st.st_ino == dst_st.st_ino) ||
+        ftruncate(out_fd, 0) != 0) {
+        close(out_fd);
         close(in_fd);
         clutch_cstr_free(&c_dst);
         clutch_cstr_free(&c_src);

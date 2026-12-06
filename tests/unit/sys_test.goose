@@ -358,8 +358,14 @@ fn test_fs_atomic_rename_hardlink_walk(tmp_dir: const u8[:]) {
     link_dst.append("/linked.txt");
     assert(write_file(link_dst[..], "stale"));
     assert(clutch_sys::hardlink_or_copy(src_file[..], link_dst[..]));
-    // Self-hardlink must be a safe no-op.
+    // Self-hardlink must be a safe no-op, and self-copy must fail without truncating `src_file`.
     assert(clutch_sys::hardlink_or_copy(src_file[..], src_file[..]));
+    assert(!clutch_sys::copy_file(src_file[..], src_file[..]));
+    assert(clutch_sys::file_size(src_file[..]) == 17);
+
+    rd.clear();
+    assert(read_file(src_file[..], rd));
+    assert(rd[..] == "new_payload_12345");
 
     rd.clear();
     assert(read_file(link_dst[..], rd));

@@ -1384,10 +1384,10 @@ int32_t clutch_find_on_path(clutch_bytes_ro name, clutch_bytes_ro skip_dir,
                                 if (need_sep) cand[pos++] = '/';
                                 memcpy(cand + pos, c_name.ptr, c_name.len + 1);
                                 if (clutch_posix_is_exec_file(cand)) {
-                                    found = cand;
-                                } else {
-                                    free(cand);
+                                    size_t dummy = 0;
+                                    found = clutch_posix_norm_path_alloc(cand, &dummy);
                                 }
+                                free(cand);
                             }
                         }
                         if (dir != dir_stk) free(dir);
