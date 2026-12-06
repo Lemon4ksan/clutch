@@ -775,9 +775,9 @@ fn parse_data_section(src: const u8[:], start: i64, end: i64, out: ParsedC&) {
             if name_s == "gs_globals_t" {
                 extend_globals_block(out, decl_start, decl_end);
             }
-        } else if starts_with(name_s, "gs_file") {
+        } else if starts_with(name_s, "gs_file") && name_s.len > 7 && is_all_ascii_digits(name_s[7..]) {
             kind = DECL_GS_FILE;
-        } else if starts_with(name_s, "gs_loc") {
+        } else if starts_with(name_s, "gs_loc") && name_s.len > 6 && is_all_ascii_digits(name_s[6..]) {
             kind = DECL_GS_LOC;
         } else if has_const && eq_pos >= 0 {
             kind = if has_init_brace { DECL_AGG_CONST } else { DECL_SCALAR_CONST };

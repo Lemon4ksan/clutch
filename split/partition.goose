@@ -7,6 +7,7 @@ namespace clutch;
 import std;
 import core.bytes;
 import core.hash;
+import core.path;
 import core.config;
 import .scanner;
 
@@ -18,47 +19,52 @@ const SHARD_RUNTIME: i32 = 5;
 
 struct ShardPlan {
     name:             u8[..96] = [],
-    ns:               u8[..64] = [],
+    ns:               PathRef  = PathRef { .. },
     kind:             i32      = SHARD_CODE,
     fn_indices_start: i64      = 0,
     fn_indices_len:   i64      = 0,
-    c_bytes: i64 = 0, }
+    c_bytes:          i64      = 0,
+}
 
 struct LayoutEntry {
-    ns: u8[..64] = [],
-    buckets: i64 = 1, }
+    ns:      PathRef = PathRef { .. },
+    buckets: i64     = 1,
+}
 
 root struct PartitionPlan {
-    shards:     ShardPlan[>..] = [],
-    fn_indices: i64[>..]       = [],
-    layout: LayoutEntry[>..] = [], }
+    ns_arena:   PathOverflowArena = PathOverflowArena { .. },
+    shards:     ShardPlan[>..]    = [],
+    fn_indices: i64[>..]          = [],
+    layout:     LayoutEntry[>..]  = [],
+}
 
 fn reset_partition_plan(out: PartitionPlan&) {
+    path_overflow_reset(out.ns_arena);
     out.shards.clear();
     out.fn_indices.clear();
     out.layout.clear();
 }
 
+checkfree fn shard_plan_ns(plan: const PartitionPlan&, sp: const ShardPlan&) -> const u8[:] {
+    return path_ref_view(sp.ns, plan.ns_arena);
+}
+
 // Extracts Goose namespace from a mangled C function name (codegen_types.h:370-381).
-// `ns::fn` -> `ns_fn_g<len>` (with optional `_<n>` uniqueness suffix).
+// `ns::fn` -> `ns_fn_g<len>` (with optional `_er` early-return and `_<n>` uniqueness suffixes).
 fn extract_namespace(cname: const u8[:]) -> const u8[:] {
-    if starts_with(cname, "gs_eq_") || starts_with(cname, "gs_sz_") || starts_with(cname, "gs_render_") {
+    if starts_with(cname, "gs_eq_") || starts_with(cname, "gs_size_") ||
+        starts_with(cname, "gs_sz_") || starts_with(cname, "gs_render_") {
         return "_gs_helpers";
     }
     // Strip optional trailing `_<digits>` uniqueness suffix.
     var stem = cname;
     let last_us = last_index_of_byte(stem, '_');
-    if last_us > 0 && last_us + 1 < stem.len {
-        var all_d = true;
-        for i in last_us + 1..stem.len {
-            if !is_ascii_digit(stem[i]) {
-                all_d = false;
-                break;
-            }
-        }
-        if all_d {
-            stem = stem[..last_us];
-        }
+    if last_us > 0 && last_us + 1 < stem.len && is_all_ascii_digits(stem[last_us + 1..]) {
+        stem = stem[..last_us];
+    }
+    // Strip optional `_er` early-return suffix (e.g. `ns_fn_g5_er`).
+    if stem.len > 3 && ends_with(stem, "_er") {
+        stem = stem[..stem.len - 3];
     }
     // Locate trailing `_g<digits>`.
     let g_us = last_index_of_byte(stem, '_');
@@ -102,7 +108,7 @@ fn next_pow2(v: i64) -> i64 {
     return p;
 }
 
-fn parse_prev_layout(json: const u8[:], out: LayoutEntry[>..]&) {
+fn parse_prev_layout(json: const u8[:], arena: PathOverflowArena&, out: LayoutEntry[>..]&) {
     out.clear();
     guard json.len > 0 else { return; }
     var rem = json;
@@ -125,16 +131,16 @@ fn parse_prev_layout(json: const u8[:], out: LayoutEntry[>..]&) {
         let n, ok = parse_i64(val);
         if ok && n >= 1 {
             var e = LayoutEntry { buckets: next_pow2(n), .. };
-            if set_bounded(e.ns, key) {
+            if path_ref_set(e.ns, arena, key) {
                 out.push(e);
             }
         }
     }
 }
 
-fn find_prev_buckets(prev: const LayoutEntry[:], ns: const u8[:]) -> i64 {
+fn find_prev_buckets(prev: const LayoutEntry[:], arena: const PathOverflowArena&, ns: const u8[:]) -> i64 {
     for &e in prev {
-        if e.ns[..] == ns {
+        if path_ref_view(e.ns, arena) == ns {
             return e.buckets;
         }
     }
@@ -154,23 +160,43 @@ fn has_explicit_ns_profile_rule(cfg: const ClutchConfig&, profile_name: const u8
 }
 
 struct NsGroup {
-    ns:          u8[..64] = [],
-    total_bytes: i64      = 0,
-    fn_count:    i64      = 0,
-    buckets:     i64      = 1,
-    coalesce_slot: i64 = -1, }
+    ns:            PathRef = PathRef { .. },
+    total_bytes:   i64     = 0,
+    fn_count:      i64     = 0,
+    buckets:       i64     = 1,
+    coalesce_slot: i64     = -1,
+}
 
-fn find_or_add_ns_group(groups: NsGroup[>..]&, ns: const u8[:]) -> i64 {
+fn find_or_add_ns_group(groups: NsGroup[>..]&, arena: PathOverflowArena&, ns: const u8[:]) -> i64 {
     for i in groups.len {
-        if groups[i].ns[..] == ns {
+        if path_ref_view(groups[i].ns, arena) == ns {
             return i;
         }
     }
     var g = NsGroup { .. };
-    let lim = min(ns.len, g.ns.cap);
-    g.ns.append(ns[..lim]);
+    let _ = path_ref_set(g.ns, arena, ns);
     groups.push(g);
     return groups.len - 1;
+}
+
+fn format_shard_filename_stem(ns: const u8[:], bucket: i64, multi: bool, out: u8[..96]&) {
+    out.clear();
+    if ns.len <= 84 {
+        out.append(ns);
+    } else {
+        out.append(ns[..64]);
+        out.push('_');
+        let h = fnv1a_64(ns);
+        var shift: i64 = 60;
+        while shift >= 0 {
+            out.push(hex_nibble(((h >> (shift as u64)) & 0xF) as! u8));
+            shift -= 4;
+        }
+    }
+    if multi {
+        out.push('_');
+        append_2digit(out, bucket);
+    }
 }
 
 fn append_2digit(out: u8[..96]&, v: i64) {
@@ -197,10 +223,11 @@ fn build_partition_plan(
     let max_shard_bytes = (if cfg.max_shard_mb > 0 { cfg.max_shard_mb } else { 4 }) * 1024 * 1024;
     let coalesce_bytes = (if cfg.coalesce_kb >= 0 { cfg.coalesce_kb } else { 64 }) * 1024;
 
+    var prev_arena = PathOverflowArena { .. };
     var prev: LayoutEntry[>..] = [];
-    parse_prev_layout(prev_layout_json, prev);
+    parse_prev_layout(prev_layout_json, prev_arena, prev);
 
-    // First pass: group normal DECL_FN functions by namespace.
+    // First pass: group normal DECL_FN functions by untruncated namespace.
     var groups:   NsGroup[>..] = [];
     var fn_group: i64[>..]     = [];
     for i in parsed.fns.len {
@@ -211,7 +238,7 @@ fn build_partition_plan(
         }
         let cname = span_slice(src, f.name);
         let ns = extract_namespace(cname);
-        let gi = find_or_add_ns_group(groups, ns);
+        let gi = find_or_add_ns_group(groups, out.ns_arena, ns);
         let sz = max(0, f.span.end - f.span.start);
         groups[gi].total_bytes += sz;
         groups[gi].fn_count++;
@@ -226,8 +253,9 @@ fn build_partition_plan(
         var i: i64 = gap;
         while i < g_order.len {
             let cur = g_order[i];
+            let cur_ns = path_ref_view(groups[cur].ns, out.ns_arena);
             var j: i64 = i;
-            while j >= gap && slice_gt(groups[g_order[j - gap]].ns[..], groups[cur].ns[..]) {
+            while j >= gap && slice_gt(path_ref_view(groups[g_order[j - gap]].ns, out.ns_arena), cur_ns) {
                 g_order[j] = g_order[j - gap];
                 j -= gap;
             }
@@ -242,7 +270,10 @@ fn build_partition_plan(
     for oi in g_order.len {
         let gi = g_order[oi];
         let total = groups[gi].total_bytes;
-        let pinned = has_explicit_ns_profile_rule(cfg, profile_name, groups[gi].ns[..]);
+        let ns_v = path_ref_view(groups[gi].ns, out.ns_arena);
+        // Never coalesce `_root` (entry file / test main) into `_small`: it changes per edit/test
+        // and would otherwise invalidate shared small library namespaces across builds and `goose-lit` tests.
+        let pinned = ns_v == "_root" || has_explicit_ns_profile_rule(cfg, profile_name, ns_v);
 
         if !pinned && coalesce_bytes > 0 && total < coalesce_bytes {
             // Pack into a `_small_NN` shard (up to 2 MB each).
@@ -269,7 +300,7 @@ fn build_partition_plan(
             let need = (total + max_shard_bytes - 1) / max_shard_bytes;
             k = next_pow2(need);
         }
-        let prev_k = find_prev_buckets(prev[..], groups[gi].ns[..]);
+        let prev_k = find_prev_buckets(prev[..], prev_arena, ns_v);
         if prev_k > 0 {
             let hi = (prev_k * max_shard_bytes * 3) / 2;
             let lo = if prev_k > 1 { ((prev_k / 2) * max_shard_bytes) / 2 } else { 0 };
@@ -278,8 +309,7 @@ fn build_partition_plan(
             }
         }
         groups[gi].buckets = k;
-        var le = LayoutEntry { buckets: k, .. };
-        set_bounded(le.ns, groups[gi].ns[..]);
+        var le = LayoutEntry { ns: groups[gi].ns, buckets: k };
         out.layout.push(le);
     }
 
@@ -292,16 +322,10 @@ fn build_partition_plan(
         if groups[gi].coalesce_slot >= 0 { continue; }
         shard_map_base[gi] = out.shards.len;
         let k = groups[gi].buckets;
+        let ns_v = path_ref_view(groups[gi].ns, out.ns_arena);
         for b in k {
-            var sp = ShardPlan { kind: SHARD_CODE, .. };
-            set_bounded(sp.ns, groups[gi].ns[..]);
-            set_bounded(sp.name, groups[gi].ns[..]);
-            if k > 1 {
-                if sp.name.len + 3 <= sp.name.cap {
-                    sp.name.push('_');
-                    append_2digit(sp.name, b);
-                }
-            }
+            var sp = ShardPlan { ns: groups[gi].ns, kind: SHARD_CODE, .. };
+            format_shard_filename_stem(ns_v, b, k > 1, sp.name);
             out.shards.push(sp);
         }
     }
@@ -309,7 +333,7 @@ fn build_partition_plan(
     let small_base_shard = out.shards.len;
     for si in small_bucket_bytes.len {
         var sp = ShardPlan { kind: SHARD_CODE, .. };
-        set_bounded(sp.ns, "_small");
+        let _ = path_ref_set(sp.ns, out.ns_arena, "_small");
         set_bounded(sp.name, "_small_");
         append_2digit(sp.name, si);
         out.shards.push(sp);
@@ -379,7 +403,7 @@ fn serialize_layout_json(plan: const PartitionPlan&, out: u8[>..]&) {
     out.append("{\n");
     for i in plan.layout.len {
         out.append("  \"");
-        append_json_escaped(out, plan.layout[i].ns[..]);
+        append_json_escaped(out, path_ref_view(plan.layout[i].ns, plan.ns_arena));
         out.append("\": ");
         append_i64(out, plan.layout[i].buckets);
         if i + 1 < plan.layout.len {

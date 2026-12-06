@@ -20,7 +20,7 @@ import driver.argv;
 import driver.toolchain;
 import driver.linker;
 
-fn path_stem(path: const u8[:], out: u8[..128]&) {
+fn path_stem(path: const u8[:], out: u8[>..]&) {
     out.clear();
     var last_sep: i64 = -1;
     for i in path.len {
@@ -29,7 +29,7 @@ fn path_stem(path: const u8[:], out: u8[..128]&) {
     var base = if last_sep >= 0 && last_sep + 1 < path.len { path[last_sep + 1..] } else { path };
     let dot = clutch::last_index_of_byte(base, '.');
     if dot > 0 { base = base[..dot]; }
-    clutch::set_bounded(out, base);
+    out.append(base);
 }
 
 fn find_nearby_build_sidecars(src_file: const u8[:], out_list: u8[>..]&) {
@@ -223,9 +223,12 @@ fn write_export_makefile(
     }
     mk.append("\nOBJS = $(SRCS:.c=.o)\n\n");
     if lib_mode == "shared" {
-        mk.append("TARGET = lib");
+        mk.append("UNAME_S := $(shell uname -s)\n");
+        mk.append("ifeq ($(UNAME_S),Darwin)\nTARGET = lib");
         mk.append(target_name);
-        mk.append(".so\n\n$(TARGET): $(OBJS)\n\t$(CC) -shared -o $@ $(OBJS) $(LDFLAGS)\n");
+        mk.append(".dylib\nSHARED_FLAGS = -dynamiclib\nelse\nTARGET = lib");
+        mk.append(target_name);
+        mk.append(".so\nSHARED_FLAGS = -shared\nendif\n\n$(TARGET): $(OBJS)\n\t$(CC) $(SHARED_FLAGS) -o $@ $(OBJS) $(LDFLAGS)\n");
     } else if lib_mode == "static" {
         mk.append("TARGET = lib");
         mk.append(target_name);
@@ -323,6 +326,12 @@ fn cmd_export(args: const u8[:][:]) -> i32 {
         write_stderr("usage: clutch export <file.goose> -o <out_dir> [--lib static|shared] [--max-shard-mb N] [--include hdr.h] [-D MACRO]\n");
         return 2;
     }
+    if lib_mode.len > 0 && lib_mode[..] != "static" && lib_mode[..] != "shared" {
+        write_stderr("clutch export: --lib must be 'static' or 'shared' (got '");
+        write_stderr(lib_mode[..]);
+        write_stderr("')\n");
+        return 2;
+    }
 
     var inc_dir: u8[>..] = [];
     inc_dir.append(out_dir[..]);
@@ -335,7 +344,7 @@ fn cmd_export(args: const u8[:][:]) -> i32 {
         return 1;
     }
 
-    var stem: u8[..128] = [];
+    var stem: u8[>..] = [];
     path_stem(src_file[..], stem);
 
     var tmp_c: u8[>..] = [];

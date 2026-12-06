@@ -16,7 +16,7 @@ import .partition;
 
 struct EmittedShard {
     name:           u8[..96] = [],
-    ns:             u8[..64] = [],
+    ns:             PathRef  = PathRef { .. },
     kind:           i32      = SHARD_CODE,
     c_path:         PathRef  = PathRef { .. },
     content_sha256: u8[..64] = [],
@@ -557,7 +557,7 @@ fn push_emitted_shard(
     }
     var es = EmittedShard { kind: kind, c_bytes: content.len, fn_count: fn_cnt, .. };
     set_bounded(es.name, name);
-    set_bounded(es.ns, ns);
+    guard path_ref_set(es.ns, out.path_arena, ns) else { return false; }
     set_bounded(es.content_sha256, sha[..]);
     guard path_ref_set(es.c_path, out.path_arena, c_path) else { return false; }
     out.shards.push(es);
@@ -980,7 +980,7 @@ fn emit_split_project(
         fname.append(sp.name[..]);
         fname.append(".c");
         emit_shard_path_str(opt_out_dir[..], opt_src_subdir[..], fname[..], c_path_buf);
-        guard push_emitted_shard(out, sp.name[..], sp.ns[..], SHARD_CODE, c_path_buf[..], out_buf[..], sorted_fns.len, opt_emit_f) else {
+        guard push_emitted_shard(out, sp.name[..], shard_plan_ns(plan, sp), SHARD_CODE, c_path_buf[..], out_buf[..], sorted_fns.len, opt_emit_f) else {
             return false;
         }
     }

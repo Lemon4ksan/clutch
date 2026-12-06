@@ -357,6 +357,13 @@ fn ensure_dll_targets(
         push_nul_arg(argv_nul, "build");
         push_nul_arg(argv_nul, "--no-dll");
         push_nul_arg(argv_nul, "--shared");
+        // Isolate cached DLL artifacts from host default_profile / CLUTCH_PROFILE / CLUTCH_OPT / CLUTCH_LTO.
+        push_nul_arg(argv_nul, "--profile");
+        push_nul_arg(argv_nul, "__dll_none__");
+        push_nul_arg(argv_nul, "--lto");
+        push_nul_arg(argv_nul, "none");
+        push_nul_arg(argv_nul, "--c-opt");
+        push_nul_arg(argv_nul, if dll_debug { "O0" } else { "O2" });
         push_nul_arg(argv_nul, "--cc");
         if clutch::starts_with(tc.abi_key[..], "custom-") {
             push_nul_arg(argv_nul, clutch::path_ref_view(tc.cc_path, tc.path_arena));
@@ -391,7 +398,20 @@ fn ensure_dll_targets(
         build_msg.append(")...\n");
         write_stderr(build_msg[..]);
 
+        // Temporarily clear host profile/opt/lto env vars while building the shared DLL.
+        var saved_prof: u8[>..] = [];
+        var saved_opt:  u8[>..] = [];
+        var saved_lto:  u8[>..] = [];
+        let had_prof = env("CLUTCH_PROFILE", saved_prof);
+        let had_opt = env("CLUTCH_OPT", saved_opt);
+        let had_lto = env("CLUTCH_LTO", saved_lto);
+        if had_prof { let _ = clutch_sys::setenv("CLUTCH_PROFILE", ""); }
+        if had_opt { let _ = clutch_sys::setenv("CLUTCH_OPT", ""); }
+        if had_lto { let _ = clutch_sys::setenv("CLUTCH_LTO", ""); }
         let rc = clutch_sys::exec_argv_passthrough(argv_nul[..]);
+        if had_prof { let _ = clutch_sys::setenv("CLUTCH_PROFILE", saved_prof[..]); }
+        if had_opt { let _ = clutch_sys::setenv("CLUTCH_OPT", saved_opt[..]); }
+        if had_lto { let _ = clutch_sys::setenv("CLUTCH_LTO", saved_lto[..]); }
         if rc != 0 {
             return rc;
         }

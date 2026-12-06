@@ -28,6 +28,7 @@ root struct SessionManifest {
     req_cc:       clutch::PathRef           = clutch::PathRef { .. },
     profile_name: u8[..64]                  = [],
     c_opt:        u8[..16]                  = [],
+    cli_opt:      u8[..16]                  = [],
     lto:          u8[..16]                  = [],
     jobs:         i64                       = 0,
     max_shard_mb: i64                       = 0,
@@ -36,6 +37,7 @@ root struct SessionManifest {
     report_path:  clutch::PathRef           = clutch::PathRef { .. },
     keep_shards:  bool                      = false,
     no_cache:     bool                      = false,
+    injected_g:   bool                      = false,
     extra_rules:  clutch::ProfileRule[>..]  = [],
 }
 
@@ -47,6 +49,8 @@ fn write_session_manifest(path: const u8[:], s: const SessionManifest&) -> bool 
     out.append(s.profile_name[..]);
     out.append("\nc_opt=");
     out.append(s.c_opt[..]);
+    out.append("\ncli_opt=");
+    out.append(s.cli_opt[..]);
     out.append("\nlto=");
     out.append(s.lto[..]);
     out.append("\njobs=");
@@ -63,6 +67,8 @@ fn write_session_manifest(path: const u8[:], s: const SessionManifest&) -> bool 
     out.append(if s.keep_shards { "1\n" } else { "0\n" });
     out.append("no_cache=");
     out.append(if s.no_cache { "1\n" } else { "0\n" });
+    out.append("injected_g=");
+    out.append(if s.injected_g { "1\n" } else { "0\n" });
     for &r in s.extra_rules {
         out.append("rule=");
         out.append(r.ns_glob[..]);
@@ -94,6 +100,8 @@ fn load_session_manifest(path: const u8[:], out: SessionManifest&) -> bool {
             clutch::set_bounded(out.profile_name, v);
         } else if k == "c_opt" {
             clutch::set_bounded(out.c_opt, v);
+        } else if k == "cli_opt" {
+            clutch::set_bounded(out.cli_opt, v);
         } else if k == "lto" {
             clutch::set_bounded(out.lto, v);
         } else if k == "jobs" {
@@ -113,6 +121,8 @@ fn load_session_manifest(path: const u8[:], out: SessionManifest&) -> bool {
             out.keep_shards = v == "1";
         } else if k == "no_cache" {
             out.no_cache = v == "1";
+        } else if k == "injected_g" {
+            out.injected_g = v == "1";
         } else if k == "rule" {
             let ns_g, r1 = clutch::take_next_delim(v, '|');
             let opt_s, r2 = clutch::take_next_delim(r1, '|');
@@ -243,13 +253,20 @@ fn exec_passthrough(
             if f.len > 0 { push_nul_arg(argv_nul, f); }
         }
     }
-    for i in orig_args.len {
-        let a = orig_args[i];
+    var oi: i64 = 0;
+    while oi < orig_args.len {
+        let a = orig_args[oi];
+        if is_comp && tc.style == STYLE_CC && (a == "-L" || a == "-l" || a == "-Xlinker") && oi + 1 < orig_args.len {
+            oi += 2;
+            continue;
+        }
         if is_comp && ((tc.style == STYLE_CC && is_cc_link_only_flag(a)) ||
             (tc.style == STYLE_MSVC && is_msvc_link_only_flag(a))) {
+            oi++;
             continue;
         }
         push_nul_arg(argv_nul, a);
+        oi++;
     }
     return clutch_sys::exec_argv_passthrough(argv_nul[..]);
 }
@@ -321,6 +338,15 @@ fn run_intercept(argv0: const u8[:], cc_args: const u8[:][:]) -> i32 {
         if sess.jobs > 0 { cfg.jobs = sess.jobs; }
         if sess.max_shard_mb > 0 { cfg.max_shard_mb = sess.max_shard_mb; }
         if sess.keep_shards { cfg.keep_shards = true; }
+        if sess.injected_g {
+            // `-g` was injected solely so goose emitted `#line` directives for profiled debug shards.
+            // Keep non-debugged shards at release/CLI opt without `-DGS_DEBUG=1 -g`.
+            parsed_args.debug_flag = false;
+            parsed_args.opt_level.clear();
+            if sess.cli_opt.len > 0 {
+                clutch::set_bounded(parsed_args.opt_level, sess.cli_opt[..]);
+            }
+        }
         if sess.extra_rules.len > 0 {
             if active_profile.len == 0 {
                 clutch::set_bounded(active_profile, "__cli__");
@@ -626,11 +652,23 @@ fn cmd_build(args: const u8[:][:]) -> i32 {
             i += 2;
             continue;
         }
+        if a == "--report" && i + 1 < args.len {
+            let _ = clutch::path_ref_set(sess.report_path, sess.path_arena, args[i + 1]);
+            i += 2;
+            continue;
+        }
         if a == "--standalone" || a == "--shared" {
             has_standalone = true;
         }
         if a == "-g" || a == "--debug" || a == "--debug-info" {
             has_g_or_debug = true;
+        }
+        if a == "-O0" || a == "-O1" || a == "-O2" || a == "-O3" || a == "-Os" || a == "-Oz" || a == "-Og" {
+            clutch::set_bounded(sess.cli_opt, a[1..]);
+        } else if a == "/Od" {
+            clutch::set_bounded(sess.cli_opt, "O0");
+        } else if a == "/O1" || a == "/O2" {
+            clutch::set_bounded(sess.cli_opt, a[1..]);
         }
         if !clutch::starts_with(a, "-") && clutch::ends_with(a, ".goose") && source_file.len == 0 {
             source_file.append(a);
@@ -691,17 +729,22 @@ fn cmd_build(args: const u8[:][:]) -> i32 {
     var needs_debug = false;
     var needs_san = false;
     profile_needs_debug_or_standalone(cfg, sess.profile_name[..], sess.extra_rules[..], needs_debug, needs_san);
+    if needs_debug && !has_g_or_debug {
+        sess.injected_g = true;
+    }
 
     var cache_root: u8[>..] = [];
     default_cache_root(goose_home[..], clutch::cfg_cache_dir(cfg), cache_root);
     let _ = clutch::path_ref_set(sess.cache_root, sess.path_arena, cache_root[..]);
     let _ = clutch::path_ref_set(sess.req_cc, sess.path_arena, req_cc[..]);
 
-    var abs_rep: u8[>..] = [];
-    if !clutch_sys::abs_path(".clutch-last-build.json", abs_rep) {
-        abs_rep.append(".clutch-last-build.json");
+    if clutch::path_ref_len(sess.report_path) == 0 {
+        var abs_rep: u8[>..] = [];
+        if !clutch_sys::abs_path(".clutch-last-build.json", abs_rep) {
+            abs_rep.append(".clutch-last-build.json");
+        }
+        let _ = clutch::path_ref_set(sess.report_path, sess.path_arena, abs_rep[..]);
     }
-    let _ = clutch::path_ref_set(sess.report_path, sess.path_arena, abs_rep[..]);
 
     var sess_dir: u8[>..] = [];
     sess_dir.append(goose_home[..]);

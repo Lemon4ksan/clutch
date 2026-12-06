@@ -45,7 +45,7 @@ fn print_usage() {
 
 fn is_known_subcommand(s: const u8[:]) -> bool {
     return s == "build" || s == "bloat" || s == "export" || s == "dll" ||
-        s == "cache" || s == "doctor" || s == "version" || s == "--version" ||
+        s == "cache" || s == "doctor" || s == "version" ||
         s == "help" || s == "--help" || s == "-h";
 }
 
@@ -76,16 +76,6 @@ fn run_main_args(all_args: const u8[:][:]) -> i32 {
     // Handle `GOOSE_CC=clutch`: `goose` invokes `clutch --version` or `clutch -O2 ... main.c`.
     if !is_known_subcommand(sub) {
         return run_intercept(argv0, rest);
-    }
-    if sub == "--version" {
-        // When `GOOSE_CC=clutch`, `goose` probes `clutch --version` to identify the real compiler.
-        var gc_env: u8[>..] = [];
-        if env("CLUTCH_REAL_CC", gc_env) && gc_env.len > 0 {
-            return run_intercept(argv0, rest);
-        }
-        write_stdout(CLUTCH_VERSION);
-        write_stdout("\n");
-        return 0;
     }
 
     let sub_args = if rest.len > 1 { rest[1..] } else { rest[rest.len..] };

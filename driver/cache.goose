@@ -225,9 +225,14 @@ fn cache_publish(
         guard clutch_sys::copy_file(tmp_obj_path, staged_obj[..]) else { return false; }
         let _ = delete_file(tmp_obj_path);
     }
-    guard clutch_sys::atomic_rename(staged_obj[..], final_obj[..]) else {
+    if !clutch_sys::atomic_rename(staged_obj[..], final_obj[..]) {
         let _ = delete_file(staged_obj[..]);
-        return false;
+        // On Windows, a concurrent build publishing the same SHA-256 object can hold `final_obj`
+        // open in the linker (`ERROR_SHARING_VIOLATION`). If the identical content-addressed
+        // object is already present and non-empty, treat it as published.
+        guard file_exists(final_obj[..]) && clutch_sys::file_size(final_obj[..]) > 0 else {
+            return false;
+        }
     }
 
     var meta_txt: u8[>..] = [];

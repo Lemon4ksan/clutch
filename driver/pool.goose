@@ -302,8 +302,9 @@ fn compile_shards_parallel(
     for i in n {
         let s .= emit.shards[i];
         if s.kind != clutch::SHARD_CODE { continue; }
+        let s_ns = clutch::path_ref_view(s.ns, emit.path_arena);
         var rule = clutch::ProfileRule { .. };
-        if profile_name.len > 0 && clutch::resolve_ns_rule(cfg, profile_name, s.ns[..], rule) {
+        if profile_name.len > 0 && clutch::resolve_ns_rule(cfg, profile_name, s_ns, rule) {
             if rule.sanitizers.len > 0 {
                 guard validate_sanitizers_for_toolchain(tc, rule.sanitizers[..], err_out) else {
                     return false;
@@ -355,8 +356,9 @@ fn compile_shards_parallel(
             eff_debug = false;
             eff_san.clear();
         } else if s.kind == clutch::SHARD_CODE {
+            let s_ns = clutch::path_ref_view(s.ns, emit.path_arena);
             var rule = clutch::ProfileRule { .. };
-            if profile_name.len > 0 && clutch::resolve_ns_rule(cfg, profile_name, s.ns[..], rule) {
+            if profile_name.len > 0 && clutch::resolve_ns_rule(cfg, profile_name, s_ns, rule) {
                 if cfg.opt_override.len == 0 && rule.opt.len > 0 {
                     clutch::set_bounded(eff_opt, rule.opt[..]);
                 }
@@ -391,7 +393,10 @@ fn compile_shards_parallel(
 
         var cached_meta = ShardMeta { .. };
         if cache_root.len > 0 && cache_lookup(cache_root, key_buf[..], tc.style, obj_buf, cached_meta) {
-            clutch::set_bounded(cached_meta.ns, s.ns[..]);
+            let s_ns = clutch::path_ref_view(s.ns, emit.path_arena);
+            let nlim = min(s_ns.len, cached_meta.ns.cap);
+            cached_meta.ns.clear();
+            cached_meta.ns.append(s_ns[..nlim]);
             clutch::set_bounded(cached_meta.shard, s.name[..]);
             cached_meta.c_bytes = s.c_bytes;
             cached_meta.fn_count = s.fn_count;
@@ -533,7 +538,10 @@ fn compile_shards_parallel(
             cache_hit:   false,
             ..
         };
-        clutch::set_bounded(m.ns, s.ns[..]);
+        let s_ns_m = clutch::path_ref_view(s.ns, emit.path_arena);
+        let mlim = min(s_ns_m.len, m.ns.cap);
+        m.ns.clear();
+        m.ns.append(s_ns_m[..mlim]);
         clutch::set_bounded(m.shard, s.name[..]);
         var tb: i64 = 0;
         var rb: i64 = 0;

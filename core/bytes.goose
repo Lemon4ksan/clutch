@@ -14,6 +14,14 @@ fn is_ascii_digit(c: u8) -> bool {
     return c >= '0' && c <= '9';
 }
 
+fn is_all_ascii_digits(s: const u8[:]) -> bool {
+    guard s.len > 0 else { return false; }
+    for c in s {
+        if !is_ascii_digit(c) { return false; }
+    }
+    return true;
+}
+
 fn ascii_lower(c: u8) -> u8 {
     if c >= 'A' && c <= 'Z' {
         return c + 32;

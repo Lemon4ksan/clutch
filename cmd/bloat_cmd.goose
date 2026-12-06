@@ -273,15 +273,81 @@ fn render_bloat_report(
             out.push('\n');
         }
     }
+
+    // Render Top-N specialization families (when present in report JSON).
+    let sf_idx = clutch::index_of(report_json, "\"spec_families\":");
+    if sf_idx >= 0 {
+        let sf_slice = report_json[sf_idx..];
+        let arr_s = clutch::index_of_byte(sf_slice, '[');
+        let arr_e = clutch::index_of_byte(sf_slice, ']');
+        if arr_s >= 0 && arr_e > arr_s + 1 {
+            var spec_items: u8[>..] = [];
+            var s_pos = arr_s + 1;
+            var printed: i64 = 0;
+            let sf_lim = min(top_n, 10);
+            var fam_name: u8[..128] = [];
+            var fam_ns:   u8[..128] = [];
+            while s_pos < arr_e && printed < sf_lim {
+                let ob = clutch::index_of_byte(sf_slice[s_pos..arr_e], '{');
+                if ob < 0 { break; }
+                let cb = clutch::index_of_byte(sf_slice[s_pos + ob..arr_e], '}');
+                if cb < 0 { break; }
+                let item = sf_slice[s_pos + ob..s_pos + ob + cb + 1];
+                s_pos = s_pos + ob + cb + 1;
+
+                json_extract_str_field(item, "name", fam_name);
+                json_extract_str_field(item, "ns", fam_ns);
+                let sp_cnt = json_extract_i64_field(item, "specs");
+                let sp_cb = json_extract_i64_field(item, "c_bytes");
+                if fam_name.len == 0 { continue; }
+                if printed == 0 {
+                    spec_items.append("\nTop specialization families:\n");
+                    if fmt == "md" {
+                        spec_items.append("| family | namespace | specs | c_kb |\n| :--- | :--- | ---: | ---: |\n");
+                    } else {
+                        append_pad_right(spec_items, "family", 38);
+                        append_pad_right(spec_items, "namespace", 18);
+                        append_pad_left(spec_items, "specs", 7);
+                        append_pad_left(spec_items, "c_kb", 9);
+                        spec_items.push('\n');
+                    }
+                }
+                if fmt == "md" {
+                    spec_items.append("| ");
+                    spec_items.append(fam_name[..]);
+                    spec_items.append(" | ");
+                    spec_items.append(fam_ns[..]);
+                    spec_items.append(" | ");
+                    clutch::append_i64(spec_items, sp_cnt);
+                    spec_items.append(" | ");
+                    clutch::append_i64(spec_items, sp_cb / 1024);
+                    spec_items.append(" |\n");
+                } else {
+                    append_pad_right(spec_items, fam_name[..], 38);
+                    append_pad_right(spec_items, fam_ns[..], 18);
+                    num.clear(); clutch::append_i64(num, sp_cnt); append_pad_left(spec_items, num[..], 7);
+                    num.clear(); clutch::append_i64(num, sp_cb / 1024); append_pad_left(spec_items, num[..], 9);
+                    spec_items.push('\n');
+                }
+                printed++;
+            }
+            if spec_items.len > 0 {
+                out.append(spec_items[..]);
+            }
+        }
+    }
+
     write_stdout(out[..]);
     return 0;
 }
 
 fn bloat_from_c_file(
-    c_path:  const u8[:],
-    sort_by: const u8[:],
-    top_n:   i64,
-    fmt:     const u8[:],
+    c_path:      const u8[:],
+    req_cc_arg:  const u8[:],
+    report_path: const u8[:],
+    sort_by:     const u8[:],
+    top_n:       i64,
+    fmt:         const u8[:],
 ) -> i32 {
     var goose_home: u8[>..] = [];
     default_goose_home(goose_home);
@@ -293,9 +359,10 @@ fn bloat_from_c_file(
     clutch::apply_env_overrides(cfg);
     cfg.coalesce_kb = 0;
 
+    let eff_cc = if req_cc_arg.len > 0 { req_cc_arg } else { clutch::cfg_cc(cfg) };
     var tc = ResolvedToolchain { .. };
     var tc_err: u8[>..] = [];
-    if !resolve_toolchain(clutch::cfg_cc(cfg), goose_home[..], self_p[..], tc, tc_err) {
+    if !resolve_toolchain(eff_cc, goose_home[..], self_p[..], tc, tc_err) {
         write_stderr("clutch bloat --from-c: ");
         write_stderr(tc_err[..]);
         write_stderr("\n");
@@ -371,9 +438,10 @@ fn bloat_from_c_file(
     let _ = clutch_sys::remove_tree(work_dir[..]);
     let _ = delete_file(common_rt_out[..]);
 
-    write_last_build_report(".clutch-last-build.json", c_path, total_c, comp_res, 0, split_ms, emit_res.spec_families_json[..]);
+    let rep_p = if report_path.len > 0 { report_path } else { ".clutch-last-build.json" };
+    write_last_build_report(rep_p, c_path, total_c, comp_res, 0, split_ms, emit_res.spec_families_json[..]);
     var rep: u8[>..] = [];
-    if !read_file(".clutch-last-build.json", rep) { return 1; }
+    if !read_file(rep_p, rep) { return 1; }
     return render_bloat_report(rep[..], sort_by, top_n, fmt);
 }
 
@@ -382,7 +450,9 @@ fn cmd_bloat(args: const u8[:][:]) -> i32 {
     var fmt:     u8[..16] = ['t', 'a', 'b', 'l', 'e'];
     var top_n:   i64      = 20;
     var use_last = false;
-    var from_c: u8[>..] = [];
+    var from_c:      u8[>..] = [];
+    var req_cc_arg:  u8[>..] = [];
+    var report_path: u8[>..] = [];
     var build_args_arena = clutch::PathOverflowArena { .. };
     var build_args: clutch::PathRef[>..] = [];
 
@@ -395,6 +465,16 @@ fn cmd_bloat(args: const u8[:][:]) -> i32 {
         } else if a == "--from-c" && i + 1 < args.len {
             from_c.clear();
             from_c.append(args[i + 1]);
+            i += 2;
+        } else if a == "--report" && i + 1 < args.len {
+            report_path.clear();
+            report_path.append(args[i + 1]);
+            i += 2;
+        } else if a == "--cc" && i + 1 < args.len {
+            req_cc_arg.clear();
+            req_cc_arg.append(args[i + 1]);
+            push_arg_ref(build_args, build_args_arena, a);
+            push_arg_ref(build_args, build_args_arena, args[i + 1]);
             i += 2;
         } else if a == "--sort" && i + 1 < args.len {
             clutch::set_bounded(sort_by, args[i + 1]);
@@ -419,9 +499,10 @@ fn cmd_bloat(args: const u8[:][:]) -> i32 {
     }
 
     if from_c.len > 0 {
-        return bloat_from_c_file(from_c[..], sort_by[..], top_n, fmt[..]);
+        return bloat_from_c_file(from_c[..], req_cc_arg[..], report_path[..], sort_by[..], top_n, fmt[..]);
     }
 
+    let rep_p = if report_path.len > 0 { report_path[..] } else { ".clutch-last-build.json" };
     if !use_last {
         if build_args.len == 0 {
             write_stderr("usage: clutch bloat [--last | --from-c main.c | <file.goose> [build-opts...]] [--sort time|text|rodata|cbytes|rss|fns] [--top N] [--table|--json|--md]\n");
@@ -452,6 +533,10 @@ fn cmd_bloat(args: const u8[:][:]) -> i32 {
             fwd.push("--coalesce-kb");
             fwd.push("0");
         }
+        if report_path.len > 0 {
+            fwd.push("--report");
+            fwd.push(report_path[..]);
+        }
         if tmp_out.len > 0 {
             fwd.push("-o");
             fwd.push(tmp_out[..]);
@@ -467,8 +552,8 @@ fn cmd_bloat(args: const u8[:][:]) -> i32 {
     }
 
     var rep: u8[>..] = [];
-    if !read_file(".clutch-last-build.json", rep) {
-        write_stderr("clutch bloat: no .clutch-last-build.json found (run `clutch build` first)\n");
+    if !read_file(rep_p, rep) {
+        write_stderr("clutch bloat: report file not found (run `clutch build` first)\n");
         return 1;
     }
     return render_bloat_report(rep[..], sort_by[..], top_n, fmt[..]);
