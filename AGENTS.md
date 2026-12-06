@@ -39,6 +39,9 @@ Module map:
 - [`split/canon.goose`](split/canon.goose): content-addressed constant
   canonicalizer (`gs_kc_*`, `gs_kf_*`, `gs_kl_*`) and cross-TU packed struct
   naming.
+- [`split/spec_canon.goose`](split/spec_canon.goose): 2-pass content-hashed
+  generic specialization canonicalizer (`*_ks_<hex16>`) so shifted
+  specialization counters produce identical cross-target shard hashes.
 - [`split/type_closure.goose`](split/type_closure.goose): O(V+E) transitive
   `tdecls` dependency graph (including forward decls, recursive types, and
   anonymous `enum` enumerators).
@@ -64,8 +67,16 @@ Module map:
   [`cmd/bloat_cmd.goose`](cmd/bloat_cmd.goose),
   [`cmd/export_cmd.goose`](cmd/export_cmd.goose),
   [`cmd/dll_cmd.goose`](cmd/dll_cmd.goose),
-  [`cmd/cache_cmd.goose`](cmd/cache_cmd.goose): CLI subcommands and transparent
-  `--cc` / `GOOSE_CC` interception pipeline.
+  [`cmd/cache_cmd.goose`](cmd/cache_cmd.goose),
+  [`cmd/init_cmd.goose`](cmd/init_cmd.goose): CLI subcommands (`build`, `run`,
+  `init`, `bloat` including `--diff`, `export`, `dll`, `cache`, `doctor`),
+  per-subcommand `--help`, and transparent `--cc` / `GOOSE_CC` interception.
+- [`tools/licensing.py`](tools/licensing.py), [`.clangd`](.clangd),
+  [`.clang-format`](.clang-format), [`.editorconfig`](.editorconfig),
+  [`.gitattributes`](.gitattributes), [`.github/workflows/ci.yml`](.github/workflows/ci.yml),
+  [`.github/workflows/release.yml`](.github/workflows/release.yml): SPDX
+  Apache-2.0 and `LICENSE`/`NOTICE` verification, C11 shim editor/formatting
+  config, and GitHub Actions CI/release workflows.
 
 ## Goose language rules and memory discipline
 
@@ -105,11 +116,16 @@ on the remote laptop via `laptop-run -- ...` (falling back locally only if
 `laptop` is unreachable):
 
 ```powershell
-goose format --check .
+just fmt-check
+just license-check
+just clang-fmt-check
+laptop-run -- just shim-check
 laptop-run -- just check
 laptop-run -- just build
 laptop-run -- just test
 ```
+
+Or run the full local gate with `just ci`.
 
 ## Commits and style
 

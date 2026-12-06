@@ -1,51 +1,112 @@
 # clutch
 
+[![Goose Language](https://img.shields.io/badge/lang-goose-blue.svg?style=flat-square)](https://github.com/aardappel/goose)
+[![License](https://img.shields.io/badge/license-Apache%202.0-lightgrey.svg?style=flat-square)](LICENSE)
+[![CI](https://img.shields.io/github/actions/workflow/status/Lemon4ksan/clutch/ci.yml?branch=main&style=flat-square)](https://github.com/Lemon4ksan/clutch/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Lemon4ksan/clutch?style=flat-square)](https://github.com/Lemon4ksan/clutch/releases)
+[![Platform: Linux x86_64](https://img.shields.io/badge/platform-Linux%20x86__64-blue.svg?style=flat-square)](https://github.com/Lemon4ksan/clutch/releases)
+[![Platform: macOS arm64](https://img.shields.io/badge/platform-macOS%20arm64-blue.svg?style=flat-square)](https://github.com/Lemon4ksan/clutch/releases)
+[![Platform: Windows x86_64](https://img.shields.io/badge/platform-Windows%20x86__64-blue.svg?style=flat-square)](https://github.com/Lemon4ksan/clutch/releases)
+
 Modular C-backend driver, content-addressed `.o` shard cache, per-namespace build profiler, portable C/CMake exporter, and Level 2 DLL module manager for unmodified `goose v2026.5+`.
 
-`clutch` sits between `goose` and the C compiler (`mingw-clang`, `clang`, `gcc`, `clang-cl`, `msvc`) without patching or forking `goose`. It splits Goose's monolithic generated C file into per-namespace (and byte-budget sub-sharded) C translation units, canonicalizes generated constant names so single-line edits do not shift downstream hashes, compiles shards in parallel with RAM-aware concurrency limits, caches compiled `.o` files by SHA-256 content key, and links via `@objs.rsp`.
+`clutch` sits between `goose` and the C compiler (`mingw-clang`, `clang`, `gcc`, `clang-cl`, `msvc`) without patching or forking `goose`. It splits Goose's monolithic generated C file into per-namespace and byte-budget sub-sharded translation units, canonicalizes generated constant names and generic specialization counters so edits and cross-target builds keep stable hashes, compiles shards in parallel under RAM-aware concurrency limits, caches `.o` artifacts by SHA-256 content key, and links via `@objs.rsp`.
 
-## Features
+## Capabilities
 
-- **Parallel shard compilation and low peak RSS**: splits monolithic C (`anser` 302.6 MB -> 119 shards in 6.7 s) so each compiler worker uses `< 450 MB` instead of 4+ GB.
-- **Zero-config default mode**: works without `clutch.toml` via `clutch build` or `GOOSE_CC=clutch`.
-- **Content-addressed shard cache**: SHA-256 keyed by `(toolchain_id, compile_flags, common_rt.h_sha256, shard_c_sha256)` under `$GOOSE_HOME/clutch/cache`. Pure shards that do not touch `GS_GL` are reused across separate executables and `goose-lit` tests.
-- **Per-namespace optimization, debug, and sanitizer profiles**: compile heavy dependencies at `-O2` while debugging or sanitizing your target namespace at `-O0 -g` (`[profile.*]` in `clutch.toml`, or `--opt`, `--debug-ns`, `--san`).
-- **Compile-time and binary bloat profiler (`clutch bloat`)**: reports per-namespace shard count, function count, C size, `.text`/`.rodata` section sizes (COFF/BigObj, ELF64, Mach-O 64), compile time, peak worker RSS, cache hit rate, and top generic specialization families.
-- **Portable multi-file C export (`clutch export`)**: emits standalone multi-file C99/C11 (`include/common_rt.h`, `src/*.c`) with `CMakeLists.txt`, `Makefile`, and `compile_commands.json` for executables, static libraries (`--lib static`), and shared libraries (`--lib shared`).
-- **Level 2 DLL module cache (`clutch dll`)**: builds and caches precompiled `--shared` Goose modules keyed by source tree hash, restoring previously built revisions on git branch switches without recompiling.
+- Parallel shard compilation keeps each compiler worker under 450 MB RSS instead of 4+ GB when compiling monolithic Goose C (`anser` 302.6 MB splits into 119 shards in 6.67 s).
+- Zero-config default mode runs without `clutch.toml` via `clutch build`, `clutch run`, or `GOOSE_CC=clutch`; `clutch init` writes a starter `clutch.toml` when you want persistent settings.
+- Content-addressed `.o` shard caching keys each object file by `(toolchain_id, compile_flags, common_rt.h_sha256, shard_c_sha256)` under `$GOOSE_HOME/clutch/cache`. Constant canonicalization (`gs_kc_*`, `gs_kf_*`, `gs_kl_*`) and generic specialization canonicalization keep shard hashes stable when lines shift or Goose renumbers generic specializations across separate executables and `goose-lit` tests.
+- Direct optimization flags (`-O0`..`-O3`, `-Os`, `-Oz`, `-Og`, `/Od`, `/O1`, `/O2`) work on `clutch build` and `clutch run` without setting `CLUTCH_OPT`. Per-namespace `[profile.*]` rules and `--opt`, `--debug-ns`, and `--san` flags let you compile dependencies at `-O2` while debugging or sanitizing target namespaces at `-O0 -g`.
+- Compile-time and binary bloat profiling (`clutch bloat`) reports per-namespace shard count, function count, C size, `.text` and `.rodata` section sizes (COFF/BigObj, ELF64, Mach-O 64), compile time, peak worker RSS, cache hit rate, and top generic specialization families, with `--diff <before.json> <after.json>` for comparing two builds.
+- Portable multi-file C export (`clutch export`) emits standalone C11 sources (`include/common_rt.h`, `src/*.c`) alongside `CMakeLists.txt`, `Makefile`, and `compile_commands.json` for executables, static libraries (`--lib static`), and shared libraries (`--lib shared`).
+- Level 2 DLL module caching (`clutch dll`) builds and caches precompiled `--shared` Goose modules keyed by source tree hash, restoring previously built revisions on git branch switches without recompiling.
 
-## Build and install
+## Install
 
-Requirements: `goose v2026.5+`, a C11 compiler (`gcc`, `clang`, or `msvc`), and optionally `just`.
+### Download a prebuilt release
 
-```powershell
-# Build bin/clutch.exe (Windows) or bin/clutch (Linux/macOS)
-just build
+Download the archive for your platform and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/Lemon4ksan/clutch/releases):
 
-# Verify environment, Goose version, and discovered C/C++/LLD toolchain
-./bin/clutch doctor
+- Linux `x86_64`: `clutch-linux-x86_64.tar.gz`
+- macOS `arm64`: `clutch-macos-arm64.tar.gz`
+- Windows `x86_64`: `clutch-windows-x86_64.zip`
 
-# Run all unit and integration tests
-just check
-just test
+Each archive contains the `clutch` binary (`clutch.exe` on Windows), `LICENSE`, and `NOTICE`.
+
+Linux and macOS:
+
+```bash
+# Verify checksum (use `shasum -a 256 -c` on macOS)
+sha256sum -c SHA256SUMS.txt --ignore-missing
+
+mkdir -p ~/.local/bin
+tar -xzf clutch-linux-x86_64.tar.gz -C ~/.local/bin clutch
+clutch doctor
 ```
 
-Place `bin/clutch.exe` (or `bin/clutch`) on your `PATH` (for example `C:\dev\tools\bin\clutch.exe` on Windows or `~/.local/bin/clutch` on Linux/macOS).
-
-## Quick start (no config file required)
+Windows (PowerShell):
 
 ```powershell
-# Direct build (auto-selects mingw-clang on Windows if LLVM + MinGW are present, else clang/gcc)
-clutch build -O2 -o bin/app.exe main.goose
+# Compare against the hash in SHA256SUMS.txt
+Get-FileHash .\clutch-windows-x86_64.zip -Algorithm SHA256
 
-# Force a specific compiler backend
-clutch build --cc mingw-clang -O2 -o bin/anser.exe cli/main.goose
-clutch build --cc gcc -O0 -o bin/dev.exe main.goose
+Expand-Archive .\clutch-windows-x86_64.zip -DestinationPath "$env:USERPROFILE\.local\bin" -Force
+# Add "$env:USERPROFILE\.local\bin" to PATH if not already present
+clutch doctor
+```
 
-# Per-namespace overrides directly from CLI
-clutch build --opt "kiln=O2" --debug-ns "anser_ui" -o bin/anser.exe cli/main.goose
+### Build from source
 
-# Transparent drop-in via GOOSE_CC (accelerates `goose build` and `goose-lit`)
+Requirements: `goose v2026.5+`, a C11 compiler (`gcc`, `clang`, or `msvc`), and optionally `just` and Python 3.10+.
+
+```bash
+# Build bin/clutch (Linux/macOS) or bin/clutch.exe (Windows)
+just build
+
+# Verify resolved GOOSE_HOME, goose version, C/C++ compiler, LLD, and host RAM
+./bin/clutch doctor
+
+# Run formatting, licensing, C shim checks, typechecks, and all tests
+just ci
+```
+
+Without `just`, run `goose build -O2 -o bin/clutch bin.goose` on Linux/macOS or `goose build --cc gcc -O2 -o bin/clutch.exe bin.goose` on Windows, then place the binary in a directory on your `PATH` (for example `~/.local/bin/clutch` on Linux/macOS or `%USERPROFILE%\.local\bin\clutch.exe` on Windows).
+
+## Quick start
+
+```bash
+# Build directly (auto-selects mingw-clang on Windows if LLVM + MinGW are present, else clang/gcc)
+clutch build -O2 -o bin/app main.goose
+
+# Direct -O0 debug/fast builds work without setting CLUTCH_OPT
+clutch build -O0 -o bin/app-dev main.goose
+
+# Build into a cached executable and run it with program arguments after `--`
+clutch run -O0 main.goose -- --port 8080
+
+# Create a starter clutch.toml in the current directory
+clutch init
+
+# Force a specific compiler backend or per-namespace optimization/debug overrides
+clutch build --cc mingw-clang --opt "kiln=O2" --debug-ns "anser_ui" -o bin/anser.exe cli/main.goose
+
+# Profile the last build or diff two JSON bloat reports
+clutch bloat --last
+clutch bloat --diff before.json after.json
+```
+
+Transparent drop-in mode via `GOOSE_CC` accelerates `goose build` and `goose-lit` directly:
+
+```bash
+# Linux / macOS
+export GOOSE_CC=clutch
+export CLUTCH_OPT=O0
+goose-lit tests/lit
+```
+
+```powershell
+# Windows PowerShell
 $env:GOOSE_CC = "clutch"
 $env:CLUTCH_REAL_CC = "mingw-clang"
 $env:CLUTCH_OPT = "O0"
@@ -54,18 +115,23 @@ goose-lit tests/lit
 
 ## Commands
 
+Every subcommand accepts `--help` or `-h` for full flag details. `clutch --version` passes through to the underlying C compiler for `GOOSE_CC=clutch` compatibility; run `clutch version` to print `clutch`'s own version.
+
 | Command | Purpose |
 | :--- | :--- |
-| `clutch build [clutch-opts] <file.goose> [goose-opts...]` | Split, compile in parallel with caching, and link via `goose build`. |
-| `clutch bloat [--last \| --from-c main.c \| <file.goose>]` | Per-namespace C size, `.text`/`.rodata`, compile time, RSS, and specialization report (`--sort time\|text\|rodata\|cbytes\|rss\|fns`, `--top N`, `--table\|--json\|--md`). |
-| `clutch export <file.goose> -o <dir> [--lib static\|shared]` | Export standalone multi-file C project + `CMakeLists.txt` + `Makefile` + `compile_commands.json`. |
-| `clutch dll <build\|status\|clean> [name] [--force] [--dll-debug]` | Build, inspect, restore, or clean Level 2 precompiled DLL targets from `clutch.toml`. |
-| `clutch cache <status\|prune [--max-gb N] [--max-days D]\|clear>` | Inspect or prune the content-addressed `.o` shard cache. |
-| `clutch doctor` | Print resolved `GOOSE_HOME`, `clutch.toml`, `goose`, compiler, linker, shims, CPU, and RAM. |
+| `clutch build [clutch-opts] <file.goose> [goose-opts...]` | Split generated C, compile shards in parallel with caching, and link via `goose build`. Supports direct `-O0`..`-O3` flags, `--cc`, `--profile`, `--c-opt`, `--opt`, `--debug-ns`, `--san`, `-j`, `--lto`, `--no-cache`, `--no-dll`, and `--dll-debug`. |
+| `clutch run [clutch-opts] <file.goose> [goose-opts...] [-- <prog-args...>]` | Build into a deterministic cached binary under `$GOOSE_HOME/clutch/run/`, run it with `<prog-args...>`, and propagate the child exit code. |
+| `clutch init [--force]` | Write a commented starter `clutch.toml` in the current directory (refuses to overwrite unless `--force` is passed). |
+| `clutch bloat [--last \| --from-c main.c \| --diff <before.json> <after.json> \| <file.goose>]` | Report per-namespace C size, `.text`/`.rodata`, compile time, peak RSS, and specialization families, or diff two reports (`--sort text\|time\|rodata\|cbytes\|rss\|fns`, `--top N`, `--table\|--json\|--md`). |
+| `clutch export <file.goose> -o <out_dir> [--lib static\|shared]` | Export a standalone multi-file C11 project with `CMakeLists.txt`, `Makefile`, and `compile_commands.json`. |
+| `clutch dll <build\|status\|clean> [name] [--force] [--dll-debug]` | Build, inspect, restore, or clean Level 2 precompiled `--shared` DLL targets from `clutch.toml`. |
+| `clutch cache <status\|prune [--max-gb N] [--max-days D]\|clear>` | Inspect, prune, or clear the content-addressed `.o` shard cache. |
+| `clutch doctor` | Print resolved `GOOSE_HOME`, `clutch.toml`, `goose`, compiler, linker, shims, host CPUs, and available RAM. |
+| `clutch version \| help` | Print `clutch` version or top-level CLI summary. |
 
 ## Optional `clutch.toml`
 
-`clutch` searches upward from the working directory for `clutch.toml` (all sections are optional):
+`clutch` searches upward from the working directory for `clutch.toml` (all sections are optional; run `clutch init` to generate a starter file):
 
 ```toml
 [build]
@@ -97,17 +163,29 @@ out_header = "build/dll/kiln.h"
 
 Environment overrides: `CLUTCH_REAL_CC`, `CLUTCH_PROFILE`, `CLUTCH_OPT`, `CLUTCH_JOBS`, `CLUTCH_LTO`, `CLUTCH_CACHE_DIR`.
 
+Optimization precedence is `--c-opt` > `CLUTCH_OPT` > explicit `-O*` or `/O*` on the CLI > `goose`'s `-O2` default, with matching `[profile.*]` and `--opt` rules overriding per namespace.
+
 ## Observed real-world measurements
 
-Measured on Windows 10 (12-thread Ryzen 5 5500U, 15.3 GB RAM) with `--cc mingw-clang -O2`:
+Measured on Windows 10 (12-thread Ryzen 5 5500U, 15.3 GB RAM) with `--cc mingw-clang`:
 
-| Target | Generated C | Shards | Split time | Peak worker RSS | `.text` / `.rodata` | Link time (`ld.lld`) | Warm C compile |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `chimera` (`main.goose`) | 28.6 MB | 25 | 0.66 s | 292 MB | 3.58 MB / 357 KB | 96 ms | 0 ms (25/25 hits) |
-| `anser` (`cli/main.goose`) | 302.6 MB | 119 (`kiln`: 64) | 6.67 s | 424 MB | 100.8 MB / 1.42 MB | 370 ms | 0 ms (119/119 hits) |
+| Target | Mode | Generated C | Shards | Timing | Peak worker RSS | `.text` / `.rodata` | Warm C compile |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `goose-wing` test suite (`10.4 MB` C) | `-O0` | 10.4 MB | 19–27 | 2.23–2.77 s C compile+link (4.3 s end-to-end) | 120–128 MB | n/a | 3/27 cross-test hits |
+| `chimera` (`main.goose`) | `-O2` | 28.6 MB | 25 | 0.66 s split, 96 ms link (`ld.lld`) | 292 MB | 3.58 MB / 357 KB | 0 ms (25/25 hits) |
+| `anser` (`cli/main.goose`) | `-O2` | 302.6 MB | 119 (`kiln`: 64) | 6.67 s split, 370 ms link (`ld.lld`) | 424 MB | 100.8 MB / 1.42 MB | 0 ms (119/119 hits) |
 
-Monolithic compilation of `anser` previously spiked to 4–5.7 GB RSS in a single `clang`/`cc1` process.
+Monolithic compilation of `anser` (302.6 MB generated C) previously spiked to 4–5.7 GB RSS in a single `clang`/`cc1` process. At `-O0`, 10.4 MB `goose-wing` test binaries (`http1_test`, `compat_vendor_hostile_test`) split, compile, and link in 2.23–2.77 s (4.3 s end-to-end) at 120–128 MB peak worker RSS, with 3/27 cross-test shard cache hits across shifted specialization counters.
+
+## Documentation and policies
+
+- [CHANGELOG.md](CHANGELOG.md): release history.
+- [CONTRIBUTING.md](CONTRIBUTING.md): architectural invariants, formatting, licensing, and local `just ci` workflow.
+- [SECURITY.md](SECURITY.md): supported versions, security scope, and private vulnerability reporting.
 
 ## License
 
-Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+`clutch` uses the Apache License, Version 2.0. See [LICENSE](LICENSE) for
+details.
+
+Copyright (c) 2026 Lemon4ksan (Komolov Arsenii).
