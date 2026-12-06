@@ -63,10 +63,9 @@ artifacts by SHA-256 content key, and links via `@objs.rsp`.
 Download the archive for your platform and `SHA256SUMS.txt` from [GitHub
 Releases](https://github.com/Lemon4ksan/clutch/releases):
 
-<!-- x-release-please-start-version -->
-- Linux `x86_64`: `clutch-v0.1.0-linux-x64.tar.gz`
-- macOS `arm64`: `clutch-v0.1.0-macos-arm64.tar.gz`
-- Windows `x86_64`: `clutch-v0.1.0-windows-x64.zip`
+- Linux `x86_64`: `clutch-<version>-linux-x64.tar.gz`
+- macOS `arm64`: `clutch-<version>-macos-arm64.tar.gz`
+- Windows `x86_64`: `clutch-<version>-windows-x64.zip`
 
 Each archive contains the `clutch` binary (`clutch.exe` on Windows), `LICENSE`,
 and `NOTICE`.
@@ -78,7 +77,7 @@ Linux and macOS:
 sha256sum -c SHA256SUMS.txt --ignore-missing
 
 mkdir -p ~/.local/bin
-tar -xzf clutch-v0.1.0-linux-x64.tar.gz -C ~/.local/bin clutch
+tar -xzf clutch-<version>-linux-x64.tar.gz -C ~/.local/bin clutch
 clutch doctor
 ```
 
@@ -86,13 +85,12 @@ Windows (PowerShell):
 
 ```powershell
 # Compare against the hash in SHA256SUMS.txt
-Get-FileHash .\clutch-v0.1.0-windows-x64.zip -Algorithm SHA256
+Get-FileHash .\clutch-<version>-windows-x64.zip -Algorithm SHA256
 
-Expand-Archive .\clutch-v0.1.0-windows-x64.zip -DestinationPath "$env:USERPROFILE\.local\bin" -Force
+Expand-Archive .\clutch-<version>-windows-x64.zip -DestinationPath "$env:USERPROFILE\.local\bin" -Force
 # Add "$env:USERPROFILE\.local\bin" to PATH if not already present
 clutch doctor
 ```
-<!-- x-release-please-end -->
 
 ### Build from source
 

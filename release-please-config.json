@@ -11,10 +11,6 @@
         {
           "type": "generic",
           "path": "cli.goose"
-        },
-        {
-          "type": "generic",
-          "path": "README.md"
         }
       ]
     }
