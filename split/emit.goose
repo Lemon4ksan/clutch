@@ -130,7 +130,7 @@ fn emit_rewritten_preamble(src: const u8[:], preamble_sp: Span, is_standalone: b
         if starts_with(t, "#define GS_DEBUG ") || t == "#define GS_DEBUG" {
             continue;
         }
-        if !injected_sep && starts_with(t, "/* Goose runtime:") {
+        if !injected_sep && t.len >= 17 && t[0] == '/' && t[1] == '*' && starts_with(t[2..], " Goose runtime:") {
             out.append("#define GS_SEPARATE_RUNTIME 1\n");
             injected_sep = true;
         }
@@ -309,16 +309,16 @@ fn emit_common_rt_header(
     }
 }
 
-fn emit_shard_path(opts: EmitOptions, filename: const u8[:], out: u8[>..]&) {
+fn emit_shard_path_str(out_dir: const u8[:], src_subdir: const u8[:], filename: const u8[:], out: u8[>..]&) {
     out.clear();
-    if opts.out_dir.len > 0 {
-        out.append(opts.out_dir);
+    if out_dir.len > 0 {
+        out.append(out_dir);
         if out[out.len - 1] != '/' && out[out.len - 1] != '\\' {
             out.push('/');
         }
     }
-    if opts.src_subdir.len > 0 {
-        out.append(opts.src_subdir);
+    if src_subdir.len > 0 {
+        out.append(src_subdir);
         if out[out.len - 1] != '/' && out[out.len - 1] != '\\' {
             out.push('/');
         }
@@ -550,6 +550,17 @@ fn emit_split_project(
     opts:   EmitOptions,
     out:    EmitResult&,
 ) -> bool {
+    var opt_out_dir: u8[>..] = [];
+    opt_out_dir.append(opts.out_dir);
+    var opt_src_subdir: u8[>..] = [];
+    opt_src_subdir.append(opts.src_subdir);
+    var opt_hdr_rel: u8[>..] = [];
+    opt_hdr_rel.append(opts.header_include_rel);
+    var opt_rt_out: u8[>..] = [];
+    opt_rt_out.append(opts.common_rt_out_path);
+    let opt_max_c_mb = opts.max_consts_shard_mb;
+    let opt_emit_f = opts.emit_files;
+    let opt_inject_exp = opts.inject_shared_exports;
     reset_emit_result(out);
 
     // One reusable output staging buffer across all shards (zero 300 MB copies).
@@ -567,13 +578,13 @@ fn emit_split_project(
     var rt_sha: u8[>..] = [];
     sha256_hex(out_buf[..], rt_sha);
     set_bounded(out.common_rt_sha256, rt_sha[..]);
-    if opts.common_rt_out_path.len > 0 {
+    if opt_rt_out[..].len > 0 {
         c_path_buf.clear();
-        c_path_buf.append(opts.common_rt_out_path);
+        c_path_buf.append(opt_rt_out[..]);
     } else {
         c_path_buf.clear();
-        if opts.out_dir.len > 0 {
-            c_path_buf.append(opts.out_dir);
+        if opt_out_dir[..].len > 0 {
+            c_path_buf.append(opt_out_dir[..]);
             if c_path_buf[c_path_buf.len - 1] != '/' && c_path_buf[c_path_buf.len - 1] != '\\' {
                 c_path_buf.push('/');
             }
@@ -581,7 +592,7 @@ fn emit_split_project(
         c_path_buf.append("common_rt.h");
     }
     guard path_ref_set(out.common_rt_path, out.path_arena, c_path_buf[..]) else { return false; }
-    if opts.emit_files {
+    if opt_emit_f {
         guard write_file(c_path_buf[..], out_buf[..]) else { return false; }
     }
 
@@ -655,8 +666,8 @@ fn emit_split_project(
             out_buf.append(span_slice(src, parsed.rt_os));
             out_buf.push('\n');
         }
-        emit_shard_path(opts, "gs_runtime.c", c_path_buf);
-        guard push_emitted_shard(out, "gs_runtime", "_runtime", SHARD_RUNTIME, c_path_buf[..], out_buf[..], 0, opts.emit_files) else {
+        emit_shard_path_str(opt_out_dir[..], opt_src_subdir[..], "gs_runtime.c", c_path_buf);
+        guard push_emitted_shard(out, "gs_runtime", "_runtime", SHARD_RUNTIME, c_path_buf[..], out_buf[..], 0, opt_emit_f) else {
             return false;
         }
     }
@@ -665,7 +676,7 @@ fn emit_split_project(
     if canon.entries.len > 0 {
         var total_cb: i64 = 0;
         for &ce in canon.entries { total_cb += ce.byte_size; }
-        let c_lim = (if opts.max_consts_shard_mb > 0 { opts.max_consts_shard_mb } else { 4 }) * 1024 * 1024;
+        let c_lim = (if opt_max_c_mb > 0 { opt_max_c_mb } else { 4 }) * 1024 * 1024;
         var k_c: i64 = 1;
         if total_cb > c_lim {
             k_c = next_pow2((total_cb + c_lim - 1) / c_lim);
@@ -692,7 +703,7 @@ fn emit_split_project(
         for b in k_c {
             out_buf.clear();
             out_buf.append("#include \"");
-            out_buf.append(opts.header_include_rel);
+            out_buf.append(opt_hdr_rel[..]);
             out_buf.append("\"\n");
 
             var count_in_b: i64 = 0;
@@ -738,8 +749,8 @@ fn emit_split_project(
             var fname: u8[>..] = [];
             fname.append(sname[..]);
             fname.append(".c");
-            emit_shard_path(opts, fname[..], c_path_buf);
-            guard push_emitted_shard(out, sname[..], "_consts", SHARD_CONSTS, c_path_buf[..], out_buf[..], 0, opts.emit_files) else {
+            emit_shard_path_str(opt_out_dir[..], opt_src_subdir[..], fname[..], c_path_buf);
+            guard push_emitted_shard(out, sname[..], "_consts", SHARD_CONSTS, c_path_buf[..], out_buf[..], 0, opt_emit_f) else {
                 return false;
             }
         }
@@ -765,7 +776,7 @@ fn emit_split_project(
     compute_type_closure_blob(tg, src, type_seeds[..], tdecl_order);
 
     out_buf.append("#include \"");
-    out_buf.append(opts.header_include_rel);
+    out_buf.append(opt_hdr_rel[..]);
     out_buf.append("\"\n");
     if tdecl_order.len > 0 {
         out_buf.append("#pragma pack(push, 1)\n");
@@ -793,8 +804,8 @@ fn emit_split_project(
             out_buf.push('\n');
         }
     }
-    emit_shard_path(opts, "gs_data.c", c_path_buf);
-    guard push_emitted_shard(out, "gs_data", "_data", SHARD_DATA, c_path_buf[..], out_buf[..], 0, opts.emit_files) else {
+    emit_shard_path_str(opt_out_dir[..], opt_src_subdir[..], "gs_data.c", c_path_buf);
+    guard push_emitted_shard(out, "gs_data", "_data", SHARD_DATA, c_path_buf[..], out_buf[..], 0, opt_emit_f) else {
         return false;
     }
 
@@ -866,7 +877,7 @@ fn emit_split_project(
 
         out_buf.clear();
         out_buf.append("#include \"");
-        out_buf.append(opts.header_include_rel);
+        out_buf.append(opt_hdr_rel[..]);
         out_buf.append("\"\n");
 
         if tdecl_order.len > 0 {
@@ -912,8 +923,8 @@ fn emit_split_project(
         var fname: u8[>..] = [];
         fname.append(sp.name[..]);
         fname.append(".c");
-        emit_shard_path(opts, fname[..], c_path_buf);
-        guard push_emitted_shard(out, sp.name[..], sp.ns[..], SHARD_CODE, c_path_buf[..], out_buf[..], sorted_fns.len, opts.emit_files) else {
+        emit_shard_path_str(opt_out_dir[..], opt_src_subdir[..], fname[..], c_path_buf);
+        guard push_emitted_shard(out, sp.name[..], sp.ns[..], SHARD_CODE, c_path_buf[..], out_buf[..], sorted_fns.len, opt_emit_f) else {
             return false;
         }
     }
@@ -947,7 +958,7 @@ fn emit_split_project(
             used_consts, used_protos, used_globals, entry_uses_gl,
             type_seeds, one_fn, true,
         );
-        emit_fn_unit_header_rewritten(one_fn[..], f, true, opts.inject_shared_exports, rewritten_buf);
+        emit_fn_unit_header_rewritten(one_fn[..], f, true, opt_inject_exp, rewritten_buf);
         rewritten_buf.append("\n\n");
     }
 
@@ -968,7 +979,7 @@ fn emit_split_project(
 
     out_buf.clear();
     out_buf.append("#include \"");
-    out_buf.append(opts.header_include_rel);
+    out_buf.append(opt_hdr_rel[..]);
     out_buf.append("\"\n");
     if tdecl_order.len > 0 {
         out_buf.append("#pragma pack(push, 1)\n");
@@ -1002,8 +1013,8 @@ fn emit_split_project(
     out_buf.push('\n');
     out_buf.append(rewritten_buf[..]);
 
-    emit_shard_path(opts, "gs_entry.c", c_path_buf);
-    guard push_emitted_shard(out, "gs_entry", "_entry", SHARD_ENTRY, c_path_buf[..], out_buf[..], entry_fn_cnt, opts.emit_files) else {
+    emit_shard_path_str(opt_out_dir[..], opt_src_subdir[..], "gs_entry.c", c_path_buf);
+    guard push_emitted_shard(out, "gs_entry", "_entry", SHARD_ENTRY, c_path_buf[..], out_buf[..], entry_fn_cnt, opt_emit_f) else {
         return false;
     }
 

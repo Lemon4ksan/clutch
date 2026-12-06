@@ -86,41 +86,86 @@ fn sha256_compress(state: u32[8]&, blk: const u8[:]) {
     state[7] += h;
 }
 
-fn sha256(data: const u8[:]) -> u8[32] {
-    var state: u32[8] = [
+struct Sha256 {
+    state: u32[8] = [
         0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
         0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
-    ];
+    ],
+    buf:         u8[64] = [0; 64],
+    buf_len:     i64    = 0,
+    total_bytes: u64    = 0,
+}
 
+fn sha256_init(s: Sha256&) {
+    s.state[0] = 0x6a09e667;
+    s.state[1] = 0xbb67ae85;
+    s.state[2] = 0x3c6ef372;
+    s.state[3] = 0xa54ff53a;
+    s.state[4] = 0x510e527f;
+    s.state[5] = 0x9b05688c;
+    s.state[6] = 0x1f83d9ab;
+    s.state[7] = 0x5be0cd19;
+    s.buf_len = 0;
+    s.total_bytes = 0;
+}
+
+fn sha256_update(s: Sha256&, data: const u8[:]) {
+    guard data.len > 0 else { return; }
+    s.total_bytes += data.len as u64;
     var off: i64 = 0;
+
+    if s.buf_len > 0 && s.buf_len < 64 {
+        let take = min(64 - s.buf_len, data.len);
+        for i in take {
+            s.buf[s.buf_len + i] = data[i];
+        }
+        s.buf_len += take;
+        off += take;
+        if s.buf_len == 64 {
+            sha256_compress(s.state, s.buf[..]);
+            s.buf_len = 0;
+        }
+    }
+
     while off + 64 <= data.len {
-        sha256_compress(state, data[off..off + 64]);
+        sha256_compress(s.state, data[off..off + 64]);
         off += 64;
     }
 
-    var tail: u8[64] = [0; 64];
     let rem = data.len - off;
+    if rem > 0 && rem < 64 {
+        for i in rem {
+            s.buf[i] = data[off + i];
+        }
+        s.buf_len = rem;
+    }
+}
+
+fn sha256_final(s: Sha256&) -> u8[32] {
+    var tail: u8[64] = [0; 64];
+    var rem = s.buf_len;
+    if rem < 0 || rem >= 64 { rem = 0; }
     for i in rem {
-        tail[i] = data[off + i];
+        tail[i] = s.buf[i];
     }
     tail[rem] = 0x80;
 
     if rem >= 56 {
-        sha256_compress(state, tail[..]);
+        sha256_compress(s.state, tail[..]);
         for i in 64 {
             tail[i] = 0;
         }
     }
 
-    let bit_len = (data.len as u64) * 8;
+    let bit_len = s.total_bytes * 8;
     for i in 8 {
         tail[63 - i] = ((bit_len >> (i * 8)) & 0xff) as u8;
     }
-    sha256_compress(state, tail[..]);
+    sha256_compress(s.state, tail[..]);
 
     var digest: u8[32] = [0; 32];
     for i in 8 {
-        let word = state[i];
+        let word = s.state[i];
         let base = i * 4;
         digest[base] = ((word >> 24) & 0xff) as u8;
         digest[base + 1] = ((word >> 16) & 0xff) as u8;
@@ -130,6 +175,12 @@ fn sha256(data: const u8[:]) -> u8[32] {
     return digest;
 }
 
+fn sha256(data: const u8[:]) -> u8[32] {
+    var s = Sha256 { .. };
+    sha256_update(s, data);
+    return sha256_final(s);
+}
+
 fn append_digest_hex<B>(digest: const u8[:], byte_count: i64, out: B&) {
     let n = min(digest.len, byte_count);
     for i in n {
@@ -137,6 +188,16 @@ fn append_digest_hex<B>(digest: const u8[:], byte_count: i64, out: B&) {
         out.push(hex_nibble(b >> 4));
         out.push(hex_nibble(b));
     }
+}
+
+fn sha256_final_hex<B>(s: Sha256&, out: B&) {
+    let digest = sha256_final(s);
+    append_digest_hex(digest[..], 32, out);
+}
+
+fn sha256_final_hex16<B>(s: Sha256&, out: B&) {
+    let digest = sha256_final(s);
+    append_digest_hex(digest[..], 8, out);
 }
 
 fn sha256_hex<B>(data: const u8[:], out: B&) {
