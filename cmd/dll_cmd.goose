@@ -443,11 +443,33 @@ fn cmd_dll(args: const u8[:][:]) -> i32 {
     var self_p: u8[>..] = [];
     let _ = clutch_sys::self_exe(self_p);
 
+    let sub = if args.len > 0 { args[0] } else { "status" };
+    var cfg_path: u8[>..] = [];
+    var ci:       i64     = 1;
+    while ci < args.len {
+        if args[ci] == "--config" && ci + 1 < args.len {
+            cfg_path.clear();
+            cfg_path.append(args[ci + 1]);
+            ci += 2;
+        } else {
+            ci++;
+        }
+    }
+
     var cfg = clutch::ClutchConfig { .. };
-    let _ = clutch::load_config(".", cfg);
+    if cfg_path.len > 0 {
+        var toml_txt: u8[>..] = [];
+        if !read_file(cfg_path[..], toml_txt) || !clutch::parse_config_toml(toml_txt[..], cfg) {
+            write_stderr("clutch dll: failed to read config: ");
+            write_stderr(cfg_path[..]);
+            write_stderr("\n");
+            return 1;
+        }
+    } else {
+        let _ = clutch::load_config(".", cfg);
+    }
     clutch::apply_env_overrides(cfg);
 
-    let sub = if args.len > 0 { args[0] } else { "status" };
     var filter_name: u8[..64] = [];
     var force = false;
     var dll_debug = false;
@@ -466,6 +488,8 @@ fn cmd_dll(args: const u8[:][:]) -> i32 {
         } else if a == "--cc" && i + 1 < args.len {
             req_cc.clear();
             req_cc.append(args[i + 1]);
+            i += 2;
+        } else if a == "--config" && i + 1 < args.len {
             i += 2;
         } else if !clutch::starts_with(a, "-") && filter_name.len == 0 {
             clutch::set_bounded(filter_name, a);

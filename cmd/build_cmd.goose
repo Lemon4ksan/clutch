@@ -31,9 +31,11 @@ root struct SessionManifest {
     lto:          u8[..16]                  = [],
     jobs:         i64                       = 0,
     max_shard_mb: i64                       = 0,
+    coalesce_kb:  i64                       = -1,
     cache_root:   clutch::PathRef           = clutch::PathRef { .. },
     report_path:  clutch::PathRef           = clutch::PathRef { .. },
     keep_shards:  bool                      = false,
+    no_cache:     bool                      = false,
     extra_rules:  clutch::ProfileRule[>..]  = [],
 }
 
@@ -51,12 +53,16 @@ fn write_session_manifest(path: const u8[:], s: const SessionManifest&) -> bool 
     clutch::append_i64(out, s.jobs);
     out.append("\nmax_shard_mb=");
     clutch::append_i64(out, s.max_shard_mb);
+    out.append("\ncoalesce_kb=");
+    clutch::append_i64(out, s.coalesce_kb);
     out.append("\ncache_root=");
     out.append(clutch::path_ref_view(s.cache_root, s.path_arena));
     out.append("\nreport_path=");
     out.append(clutch::path_ref_view(s.report_path, s.path_arena));
     out.append("\nkeep_shards=");
     out.append(if s.keep_shards { "1\n" } else { "0\n" });
+    out.append("no_cache=");
+    out.append(if s.no_cache { "1\n" } else { "0\n" });
     for &r in s.extra_rules {
         out.append("rule=");
         out.append(r.ns_glob[..]);
@@ -96,12 +102,17 @@ fn load_session_manifest(path: const u8[:], out: SessionManifest&) -> bool {
         } else if k == "max_shard_mb" {
             let n, ok = clutch::parse_i64(v);
             if ok { out.max_shard_mb = n; }
+        } else if k == "coalesce_kb" {
+            let n, ok = clutch::parse_i64(v);
+            if ok { out.coalesce_kb = n; }
         } else if k == "cache_root" {
             let _ = clutch::path_ref_set(out.cache_root, out.path_arena, v);
         } else if k == "report_path" {
             let _ = clutch::path_ref_set(out.report_path, out.path_arena, v);
         } else if k == "keep_shards" {
             out.keep_shards = v == "1";
+        } else if k == "no_cache" {
+            out.no_cache = v == "1";
         } else if k == "rule" {
             let ns_g, r1 = clutch::take_next_delim(v, '|');
             let opt_s, r2 = clutch::take_next_delim(r1, '|');
@@ -323,10 +334,15 @@ fn run_intercept(argv0: const u8[:], cc_args: const u8[:][:]) -> i32 {
     }
 
     var cache_root: u8[>..] = [];
-    if has_sess && clutch::path_ref_len(sess.cache_root) > 0 {
-        cache_root.append(clutch::path_ref_view(sess.cache_root, sess.path_arena));
-    } else {
-        default_cache_root(goose_home[..], clutch::cfg_cache_dir(cfg), cache_root);
+    if has_sess && sess.coalesce_kb >= 0 {
+        cfg.coalesce_kb = sess.coalesce_kb;
+    }
+    if !(has_sess && sess.no_cache) {
+        if has_sess && clutch::path_ref_len(sess.cache_root) > 0 {
+            cache_root.append(clutch::path_ref_view(sess.cache_root, sess.path_arena));
+        } else {
+            default_cache_root(goose_home[..], clutch::cfg_cache_dir(cfg), cache_root);
+        }
     }
 
     let c_in_path = clutch::path_ref_view(parsed_args.c_inputs[0], parsed_args.path_arena);
@@ -537,6 +553,17 @@ fn cmd_build(args: const u8[:][:]) -> i32 {
             let n, ok = clutch::parse_i64(args[i + 1]);
             if ok && n > 0 { sess.max_shard_mb = n; }
             i += 2;
+            continue;
+        }
+        if a == "--coalesce-kb" && i + 1 < args.len {
+            let n, ok = clutch::parse_i64(args[i + 1]);
+            if ok && n >= 0 { sess.coalesce_kb = n; }
+            i += 2;
+            continue;
+        }
+        if a == "--no-cache" {
+            sess.no_cache = true;
+            i++;
             continue;
         }
         if a == "--keep-shards" {

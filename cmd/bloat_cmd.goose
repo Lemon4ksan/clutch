@@ -291,6 +291,7 @@ fn bloat_from_c_file(
     var cfg = clutch::ClutchConfig { .. };
     let _ = clutch::load_config(".", cfg);
     clutch::apply_env_overrides(cfg);
+    cfg.coalesce_kb = 0;
 
     var tc = ResolvedToolchain { .. };
     var tc_err: u8[>..] = [];
@@ -409,11 +410,42 @@ fn cmd_bloat(args: const u8[:][:]) -> i32 {
             write_stderr("usage: clutch bloat [--last | --from-c main.c | <file.goose> [build-opts...]] [--sort time|text|rodata|cbytes|rss|fns] [--top N] [--table|--json|--md]\n");
             return 2;
         }
+        var has_out = false;
+        var has_coal = false;
+        for bi in build_args.len {
+            let v = clutch::path_ref_view(build_args[bi], build_args_arena);
+            if v == "-o" { has_out = true; }
+            if v == "--coalesce-kb" { has_coal = true; }
+        }
+        var tmp_out: u8[>..] = [];
+        if !has_out {
+            var gh: u8[>..] = [];
+            default_goose_home(gh);
+            var sess_dir: u8[>..] = [];
+            sess_dir.append(gh[..]);
+            sess_dir.append("/clutch/sessions");
+            let _ = clutch_sys::mkdir_p(sess_dir[..]);
+            tmp_out.append(sess_dir[..]);
+            tmp_out.append("/bloat-bin-");
+            clutch::append_i64(tmp_out, clutch_sys::pid());
+            if clutch_sys::host_os() == 1 { tmp_out.append(".exe"); }
+        }
         var fwd: (const u8[:])[>..] = [];
+        if !has_coal {
+            fwd.push("--coalesce-kb");
+            fwd.push("0");
+        }
+        if tmp_out.len > 0 {
+            fwd.push("-o");
+            fwd.push(tmp_out[..]);
+        }
         for bi in build_args.len {
             fwd.push(clutch::path_ref_view(build_args[bi], build_args_arena));
         }
         let rc = cmd_build(fwd[..]);
+        if tmp_out.len > 0 {
+            let _ = delete_file(tmp_out[..]);
+        }
         if rc != 0 { return rc; }
     }
 

@@ -390,7 +390,7 @@ fn compile_shards_parallel(
         compute_shard_cache_key(tc.cc_id[..], flags_sig[..], emit.common_rt_sha256[..], s.content_sha256[..], key_buf);
 
         var cached_meta = ShardMeta { .. };
-        if cache_lookup(cache_root, key_buf[..], tc.style, obj_buf, cached_meta) {
+        if cache_root.len > 0 && cache_lookup(cache_root, key_buf[..], tc.style, obj_buf, cached_meta) {
             clutch::set_bounded(cached_meta.ns, s.ns[..]);
             clutch::set_bounded(cached_meta.shard, s.name[..]);
             cached_meta.c_bytes = s.c_bytes;
@@ -545,7 +545,9 @@ fn compile_shards_parallel(
         }
 
         var final_o: u8[>..] = [];
-        if !cache_publish(cache_root, slots[done_slot].cache_key[..], tc.style, tmp_o_v, m, final_o) {
+        if cache_root.len == 0 {
+            final_o.append(tmp_o_v);
+        } else if !cache_publish(cache_root, slots[done_slot].cache_key[..], tc.style, tmp_o_v, m, final_o) {
             failed = true;
             err_out.append("failed to publish cached object for shard ");
             err_out.append(s.name[..]);

@@ -35,10 +35,12 @@ check:
 # Run unit and integration test suites matching a pattern
 [unix]
 test pattern="*_test.goose":
+    if [ ! -f bin/clutch ]; then just build; fi
     for f in tests/unit/{{pattern}} tests/integration/{{pattern}}; do [ -f "$f" ] || continue; goose "$f" || exit $?; done
 
 [windows]
 test pattern="*_test.goose":
+    if (-not (Test-Path bin/clutch.exe)) { just build; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }
     'tests/unit','tests/integration' | Where-Object { Test-Path $_ } | ForEach-Object { Get-ChildItem -Path $_ -Filter "{{pattern}}" } | ForEach-Object { goose $_.FullName; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }
 
 # Format all Goose source files
