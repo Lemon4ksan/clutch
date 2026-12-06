@@ -41,6 +41,8 @@ root struct ClutchConfig {
     passthrough_flags: u8[>..]           = [],
     ld_flags:          u8[>..]           = [],
     opt_override:      u8[..16]          = [],
+    cache_max_gb:      i64               = 4,
+    cache_max_days:    i64               = 14,
     cache_dir:         PathRef           = PathRef { .. },
     path_arena:        PathOverflowArena = PathOverflowArena { .. },
     rules:             ProfileRule[>..]  = [],
@@ -347,30 +349,36 @@ fn parse_profile_inline_table(
     return true;
 }
 
+fn apply_nonneg_i64(val: const u8[:], min_val: i64, dst: i64&) -> bool {
+    let v, ok = parse_i64(val);
+    guard ok && v >= min_val else { return false; }
+    dst = v;
+    return true;
+}
+
+fn apply_build_int_kv(key: const u8[:], val: const u8[:], cfg: ClutchConfig&) -> i32 {
+    if key == "max_shard_mb" { return if apply_nonneg_i64(val, 1, cfg.max_shard_mb) { 1 } else { 0 }; }
+    if key == "coalesce_kb" { return if apply_nonneg_i64(val, 0, cfg.coalesce_kb) { 1 } else { 0 }; }
+    return apply_build_cache_int_kv(key, val, cfg);
+}
+
+fn apply_build_cache_int_kv(key: const u8[:], val: const u8[:], cfg: ClutchConfig&) -> i32 {
+    if key == "cache_max_gb" { return if apply_nonneg_i64(val, 0, cfg.cache_max_gb) { 1 } else { 0 }; }
+    if key == "cache_max_days" { return if apply_nonneg_i64(val, 0, cfg.cache_max_days) { 1 } else { 0 }; }
+    return -1;
+}
+
 fn apply_build_kv(key: const u8[:], val: const u8[:], cfg: ClutchConfig&, tmp: u8[>..]&) -> bool {
     guard val.len > 0 else { return false; }
-    if key == "max_shard_mb" {
-        let v, ok = parse_i64(val);
-        guard ok && v > 0 else { return false; }
-        cfg.max_shard_mb = v;
-        return true;
-    }
-    if key == "coalesce_kb" {
-        let v, ok = parse_i64(val);
-        guard ok && v >= 0 else { return false; }
-        cfg.coalesce_kb = v;
-        return true;
-    }
+    let int_rc = apply_build_int_kv(key, val, cfg);
+    if int_rc >= 0 { return int_rc != 0; }
     if key == "jobs" {
         if val[0] == '"' || val[0] == '\'' {
             guard parse_toml_string(val, tmp) && tmp[..] == "auto" else { return false; }
             cfg.jobs = 0;
             return true;
         }
-        let v, ok = parse_i64(val);
-        guard ok && v >= 0 else { return false; }
-        cfg.jobs = v;
-        return true;
+        return apply_nonneg_i64(val, 0, cfg.jobs);
     }
     if key == "default_profile" { return parse_toml_bounded(val, cfg.default_profile, tmp); }
     if key == "lto" { return parse_toml_bounded(val, cfg.lto, tmp); }
@@ -545,6 +553,8 @@ fn copy_config(src: const ClutchConfig&, dst: ClutchConfig&) {
     dst.coalesce_kb = src.coalesce_kb;
     dst.jobs = src.jobs;
     dst.keep_shards = src.keep_shards;
+    dst.cache_max_gb = src.cache_max_gb;
+    dst.cache_max_days = src.cache_max_days;
 
     set_bounded(dst.default_profile, src.default_profile[..]);
     set_bounded(dst.lto, src.lto[..]);
@@ -752,47 +762,43 @@ fn load_config(start_dir: const u8[:], cfg: ClutchConfig&) -> bool {
     return false;
 }
 
-fn apply_env_kv(key: const u8[:], val: const u8[:], cfg: ClutchConfig&) -> bool {
-    let v = trim_ascii(val);
-    guard v.len > 0 else { return false; }
-
-    if key == "CLUTCH_PROFILE" {
-        return set_bounded(cfg.default_profile, v);
-    }
-    if key == "CLUTCH_OPT" {
-        return set_bounded(cfg.opt_override, v);
-    }
+fn apply_env_int_kv(key: const u8[:], v: const u8[:], cfg: ClutchConfig&) -> i32 {
     if key == "CLUTCH_JOBS" {
         if v == "auto" {
             cfg.jobs = 0;
-            return true;
+            return 1;
         }
-        let n, ok = parse_i64(v);
-        guard ok && n >= 0 else { return false; }
-        cfg.jobs = n;
-        return true;
+        return if apply_nonneg_i64(v, 0, cfg.jobs) { 1 } else { 0 };
     }
-    if key == "CLUTCH_LTO" {
-        return set_bounded(cfg.lto, v);
-    }
-    if key == "CLUTCH_CACHE_DIR" {
-        return path_ref_set(cfg.cache_dir, cfg.path_arena, v);
-    }
-    if key == "CLUTCH_REAL_CC" {
-        return path_ref_set(cfg.cc, cfg.path_arena, v);
-    }
+    if key == "CLUTCH_CACHE_MAX_GB" { return if apply_nonneg_i64(v, 0, cfg.cache_max_gb) { 1 } else { 0 }; }
+    if key == "CLUTCH_CACHE_MAX_DAYS" { return if apply_nonneg_i64(v, 0, cfg.cache_max_days) { 1 } else { 0 }; }
+    return -1;
+}
+
+fn apply_env_kv(key: const u8[:], val: const u8[:], cfg: ClutchConfig&) -> bool {
+    let v = trim_ascii(val);
+    guard v.len > 0 else { return false; }
+    let int_rc = apply_env_int_kv(key, v, cfg);
+    if int_rc >= 0 { return int_rc != 0; }
+    if key == "CLUTCH_PROFILE" { return set_bounded(cfg.default_profile, v); }
+    if key == "CLUTCH_OPT" { return set_bounded(cfg.opt_override, v); }
+    if key == "CLUTCH_LTO" { return set_bounded(cfg.lto, v); }
+    if key == "CLUTCH_CACHE_DIR" { return path_ref_set(cfg.cache_dir, cfg.path_arena, v); }
+    if key == "CLUTCH_REAL_CC" { return path_ref_set(cfg.cc, cfg.path_arena, v); }
     return false;
 }
 
 fn apply_env_overrides(cfg: ClutchConfig&) {
     ensure_config_defaults(cfg);
-    let keys: (const u8[:])[6] = [
+    let keys: (const u8[:])[8] = [
         "CLUTCH_PROFILE",
         "CLUTCH_OPT",
         "CLUTCH_JOBS",
         "CLUTCH_LTO",
         "CLUTCH_CACHE_DIR",
         "CLUTCH_REAL_CC",
+        "CLUTCH_CACHE_MAX_GB",
+        "CLUTCH_CACHE_MAX_DAYS",
     ];
     var val: u8[>..] = [];
     for k in keys {

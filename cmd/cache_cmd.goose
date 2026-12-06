@@ -77,8 +77,8 @@ fn cmd_cache(args: const u8[:][:]) -> i32 {
     }
 
     if sub == "prune" {
-        var max_gb:   i64 = 4;
-        var max_days: i64 = 14;
+        var max_gb:   i64 = cfg.cache_max_gb;
+        var max_days: i64 = cfg.cache_max_days;
         let argc = args.len;
         var i: i64 = 1;
         while i < argc {

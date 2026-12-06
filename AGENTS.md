@@ -66,6 +66,7 @@ Module map:
 - [`cmd/build_cmd.goose`](cmd/build_cmd.goose),
   [`cmd/bloat_cmd.goose`](cmd/bloat_cmd.goose),
   [`cmd/export_cmd.goose`](cmd/export_cmd.goose),
+  [`cmd/export_native.goose`](cmd/export_native.goose),
   [`cmd/dll_cmd.goose`](cmd/dll_cmd.goose),
   [`cmd/cache_cmd.goose`](cmd/cache_cmd.goose),
   [`cmd/init_cmd.goose`](cmd/init_cmd.goose): CLI subcommands (`build`, `run`,

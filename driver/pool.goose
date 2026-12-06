@@ -68,12 +68,12 @@ fn validate_sanitizers_for_toolchain(
         if hos == 1 {
             if tc.abi_key[..] == "clang-cl" {
                 if t == "thread" {
-                    err_out.append("thread sanitizer is not supported on Windows clang-cl in v0.1");
+                    err_out.append("thread sanitizer is not supported on Windows clang-cl (requires Linux or macOS)");
                     return false;
                 }
             } else if tc.abi_key[..] == "msvc" {
                 if t != "address" {
-                    err_out.append("only address sanitizer is supported on Windows msvc in v0.1");
+                    err_out.append("only address sanitizer is supported on Windows msvc (use --cc clang-cl for UBSan, or Linux/macOS for TSan)");
                     return false;
                 }
             } else {
@@ -81,7 +81,7 @@ fn validate_sanitizers_for_toolchain(
                 if t == "address" || t == "thread" {
                     err_out.append("sanitizer '");
                     err_out.append(t);
-                    err_out.append("' is not supported on Windows MinGW in v0.1; use clang-cl or Linux");
+                    err_out.append("' is not supported on Windows MinGW/GCC (use --cc clang-cl or --cc msvc for ASan, or Linux/macOS for TSan)");
                     return false;
                 }
             }

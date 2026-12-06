@@ -6,7 +6,17 @@
     ".": {
       "package-name": "clutch",
       "include-component-in-tag": false,
-      "version-file": "version.txt"
+      "version-file": "version.txt",
+      "extra-files": [
+        {
+          "type": "generic",
+          "path": "cli.goose"
+        },
+        {
+          "type": "generic",
+          "path": "README.md"
+        }
+      ]
     }
   }
 }

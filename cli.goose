@@ -29,10 +29,11 @@ import cmd.bloat_cmd;
 import cmd.export_cmd;
 import cmd.init_cmd;
 
-const CLUTCH_VERSION: const u8[:] = "clutch 0.1.0";
+const CLUTCH_VERSION: const u8[:] = "clutch 0.1.0"; // x-release-please-version
 
 fn print_usage() {
-    write_stdout("clutch 0.1.0 - modular C-backend, shard cache, and build toolkit for Goose\n\nUsage:\n  clutch build [clutch-opts] <file.goose> [goose-build-opts...]\n  clutch run [clutch-opts] <file.goose> [goose-build-opts...] [-- <prog-args...>]\n  clutch init [--force]\n  clutch bloat [--last | --from-c main.c | <file.goose>] [--sort text|time|rodata|cbytes|rss|fns] [--table|--json|--md]\n  clutch export <file.goose> -o <out_dir> [--lib static|shared] [--max-shard-mb N]\n  clutch dll <build|status|clean> [name] [--force] [--dll-debug] [--cc <cc>]\n  clutch cache <status|prune [--max-gb N] [--max-days D]|clear>\n  clutch doctor\n  clutch version | help\n\nRun `clutch <subcommand> --help` for subcommand options.\nAlso works transparently as GOOSE_CC=clutch or via per-ABI shims under GOOSE_HOME/clutch/shims/.\nNote: `clutch --version` passes through to the real compiler for GOOSE_CC=clutch; use `clutch version` for clutch's own version.\n");
+    write_stdout(CLUTCH_VERSION);
+    write_stdout(" - modular C-backend, shard cache, and build toolkit for Goose\n\nUsage:\n  clutch build [clutch-opts] <file.goose> [goose-build-opts...]\n  clutch run [clutch-opts] <file.goose> [goose-build-opts...] [-- <prog-args...>]\n  clutch init [--force]\n  clutch bloat [--last | --from-c main.c | <file.goose>] [--sort text|time|rodata|cbytes|rss|fns] [--table|--json|--md]\n  clutch export <file.goose> -o <out_dir> [--lib static|shared] [--max-shard-mb N]\n  clutch dll <build|status|clean> [name] [--force] [--dll-debug] [--cc <cc>]\n  clutch cache <status|prune [--max-gb N] [--max-days D]|clear>\n  clutch doctor\n  clutch version | help\n\nRun `clutch <subcommand> --help` for subcommand options.\nAlso works transparently as GOOSE_CC=clutch or via per-ABI shims under GOOSE_HOME/clutch/shims/.\nNote: `clutch --version` passes through to the real compiler for GOOSE_CC=clutch; use `clutch version` for clutch's own version.\n");
 }
 
 fn is_env_intercept() -> bool {

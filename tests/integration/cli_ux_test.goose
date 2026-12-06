@@ -282,6 +282,89 @@ fn test_subcommand_help(bin_p: const u8[:]) {
     assert_subcommand_help(bin_p, "init", "-h");
 }
 
+fn test_cross_dir_config_and_dry_run_skips_dll(bin_p: const u8[:]) {
+    let sub_dir = "build/it_cli_ux/subproj";
+    if is_dir(sub_dir) {
+        let _ = clutch_sys::remove_tree(sub_dir);
+    }
+    assert(clutch_sys::mkdir_p(sub_dir));
+
+    let cache_dir = "build/it_cli_ux/subproj_cache";
+    if is_dir(cache_dir) {
+        let _ = clutch_sys::remove_tree(cache_dir);
+    }
+    var abs_cache: u8[>..] = [];
+    assert(clutch_sys::abs_path(cache_dir, abs_cache));
+
+    let sub_app = "build/it_cli_ux/subproj/app.goose";
+    assert(write_file(sub_app, "import std;\n\nfn main() {\n    print(\"SUBPROJ_OK\\n\");\n}\n"));
+
+    let sub_toml = "build/it_cli_ux/subproj/clutch.toml";
+    assert(write_file(
+        sub_toml,
+        "[build]\ncoalesce_kb = 0\n[toolchain]\ncc_flags = [\"-DCLUTCH_SUB_TOML=1\"]\n\n[[dll]]\nname = \"bad\"\nentry = \"missing_entry_never_built.goose\"\n",
+    ));
+
+    var saved_cache: u8[>..] = [];
+    let had_cache = env("CLUTCH_CACHE_DIR", saved_cache);
+    let _ = clutch_sys::setenv("CLUTCH_CACHE_DIR", abs_cache[..]);
+
+    // 1. `--dry-run` with [[dll]] pointing to a nonexistent entry must succeed (skips DLL build).
+    var dry_argv: u8[>..] = [];
+    push_arg(dry_argv, bin_p);
+    push_arg(dry_argv, "build");
+    push_arg(dry_argv, "--dry-run");
+    push_arg(dry_argv, "--cc");
+    push_arg(dry_argv, default_test_cc());
+    push_arg(dry_argv, sub_app);
+    var out: u8[>..] = [];
+    run_ok(dry_argv[..], out);
+
+    // 2. Replace toml without missing [[dll]] and build from workspace root with `--color never`.
+    assert(write_file(
+        sub_toml,
+        "[build]\ncoalesce_kb = 0\n[toolchain]\ncc_flags = [\"-DCLUTCH_SUB_TOML=1\"]\n",
+    ));
+    let ext = if clutch_sys::host_os() == 1 { ".exe" } else { "" };
+    var out_exe: u8[>..] = [];
+    out_exe.append("build/it_cli_ux/subproj/app_out");
+    out_exe.append(ext);
+
+    var b_root: u8[>..] = [];
+    push_arg(b_root, bin_p);
+    push_arg(b_root, "build");
+    push_arg(b_root, "--cc");
+    push_arg(b_root, default_test_cc());
+    push_arg(b_root, "--color");
+    push_arg(b_root, "never");
+    push_arg(b_root, "-O0");
+    push_arg(b_root, "-o");
+    push_arg(b_root, out_exe[..]);
+    push_arg(b_root, sub_app);
+    run_ok(b_root[..], out);
+    assert(file_exists(out_exe[..]));
+
+    // 3. Rebuilding from inside subproj/ must hit every shard populated from workspace root!
+    var rep_in: u8[>..] = [];
+    assert(clutch_sys::abs_path("build/it_cli_ux/sub_rep_in.json", rep_in));
+    var in_cmd: u8[>..] = [];
+    in_cmd.append("build --cc ");
+    in_cmd.append(default_test_cc());
+    in_cmd.append(" -O0 --report ");
+    in_cmd.append(rep_in[..]);
+    in_cmd.append(" -o sub_app");
+    in_cmd.append(ext);
+    in_cmd.append(" app.goose");
+    let rc_in = run_in_dir(sub_dir, bin_p, in_cmd[..], out);
+    assert(rc_in == 0);
+    var rep_txt: u8[>..] = [];
+    assert(read_file(rep_in[..], rep_txt));
+    assert(clutch::index_of(rep_txt[..], "\"misses\": 0") >= 0);
+    assert(clutch::index_of(rep_txt[..], "\"hits\": 0") < 0);
+
+    let _ = clutch_sys::setenv("CLUTCH_CACHE_DIR", if had_cache { saved_cache[..] } else { "" });
+}
+
 fn main() {
     var bin_p: u8[>..] = [];
     clutch_bin_path(bin_p);
@@ -289,5 +372,6 @@ fn main() {
     test_clutch_init(bin_p[..]);
     test_build_explicit_O0(bin_p[..]);
     test_clutch_run_and_exit_code(bin_p[..]);
+    test_cross_dir_config_and_dry_run_skips_dll(bin_p[..]);
     write_stdout("cli_ux_test: all passed\n");
 }

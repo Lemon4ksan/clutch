@@ -151,5 +151,83 @@ fn main() {
     assert(read_file("build/it_export/lib_shared/CMakeLists.txt", cmake_sh));
     assert(clutch::index_of(cmake_sh[..], "add_library(shared_lib SHARED") >= 0);
 
+    // 4. Export project with `<stem>.build` native C sidecar, headers, defines, and compile+run it.
+    let nat_dir = "build/it_export/nat_proj";
+    let _ = clutch_sys::remove_tree(nat_dir);
+    assert(clutch_sys::mkdir_p("build/it_export/nat_proj/nat_inc"));
+    assert(clutch_sys::mkdir_p("build/it_export/nat_proj/nat_src"));
+    assert(write_file("build/it_export/nat_proj/nat_inc/nat_math.h", "#define NAT_BONUS 10\nint nat_mul_bonus(int x);\n"));
+    assert(write_file("build/it_export/nat_proj/nat_src/nat_helper.h", "#define NAT_HELPER_VAL 5\n"));
+    assert(write_file(
+        "build/it_export/nat_proj/nat_src/nat_add.c",
+        "#include \"nat_helper.h\"\n#include \"nat_math.h\"\n\nint nat_mul_bonus(int x) {\n    return (x * NAT_MULT) + NAT_HELPER_VAL + NAT_BONUS;\n}\n",
+    ));
+    assert(write_file(
+        "build/it_export/nat_proj/nat_app.build",
+        "// Native sidecar test\nc_sources = [\"nat_src/nat_add.c\"];\nc_include = [\"nat_inc\"];\nc_defines = [\"NAT_MULT=3\"];\nc_libs_linux = [\"m\"];\nc_libs_macos = [\"m\"];\n",
+    ));
+    assert(write_file(
+        "build/it_export/nat_proj/nat_app.goose",
+        "import std;\n\nextern fn nat_mul_bonus(x: i32) -> i32;\n\nfn main() {\n    print(\"NAT=\", nat_mul_bonus(7), \"\\n\");\n}\n",
+    ));
+
+    let _ = clutch_sys::remove_tree("build/it_export/nat_out");
+    var a4: u8[>..] = [];
+    push_arg(a4, bin_p[..]);
+    push_arg(a4, "export");
+    push_arg(a4, "build/it_export/nat_proj/nat_app.goose");
+    push_arg(a4, "--cc");
+    push_arg(a4, "gcc");
+    push_arg(a4, "-o");
+    push_arg(a4, "build/it_export/nat_out");
+    run_ok(a4[..], out);
+
+    assert(file_exists("build/it_export/nat_out/native/nat_src/nat_add.c"));
+    assert(file_exists("build/it_export/nat_out/native/nat_src/nat_helper.h"));
+    assert(file_exists("build/it_export/nat_out/include/native/nat_inc/nat_math.h"));
+
+    var nat_cm: u8[>..] = [];
+    assert(read_file("build/it_export/nat_out/CMakeLists.txt", nat_cm));
+    assert(clutch::index_of(nat_cm[..], "native/nat_src/nat_add.c") >= 0);
+    assert(clutch::index_of(nat_cm[..], "NAT_MULT=3") >= 0);
+    assert(clutch::index_of(nat_cm[..], "include/native/nat_inc") >= 0);
+    assert(clutch::index_of(nat_cm[..], "# TODO:") < 0);
+
+    var nat_mk: u8[>..] = [];
+    assert(read_file("build/it_export/nat_out/Makefile", nat_mk));
+    assert(clutch::index_of(nat_mk[..], "native/nat_src/nat_add.c") >= 0);
+    assert(clutch::index_of(nat_mk[..], "-DNAT_MULT=3") >= 0);
+    assert(clutch::index_of(nat_mk[..], "-lm -lpthread") >= 0);
+
+    var nat_ccdb: u8[>..] = [];
+    assert(read_file("build/it_export/nat_out/compile_commands.json", nat_ccdb));
+    assert(clutch::index_of(nat_ccdb[..], "native/nat_src/nat_add.c") >= 0);
+    assert(clutch::index_of(nat_ccdb[..], "\"gcc -O2 -std=c11") >= 0);
+
+    var nat_bin: u8[>..] = [];
+    nat_bin.append("build/it_export/nat_bin");
+    nat_bin.append(exe_ext);
+    var cc_nat: u8[>..] = [];
+    push_arg(cc_nat, "gcc");
+    push_arg(cc_nat, "-std=c11");
+    push_arg(cc_nat, "-O0");
+    push_arg(cc_nat, "-Ibuild/it_export/nat_out/include");
+    push_arg(cc_nat, "-Ibuild/it_export/nat_out/include/native/nat_inc");
+    push_arg(cc_nat, "-DNAT_MULT=3");
+    collect_src_c_files("build/it_export/nat_out/src", cc_nat);
+    push_arg(cc_nat, "build/it_export/nat_out/native/nat_src/nat_add.c");
+    push_arg(cc_nat, "-o");
+    push_arg(cc_nat, nat_bin[..]);
+    if clutch_sys::host_os() != 1 {
+        push_arg(cc_nat, "-lm");
+        push_arg(cc_nat, "-lpthread");
+    }
+    run_ok(cc_nat[..], out);
+
+    var r_nat: u8[>..] = [];
+    push_arg(r_nat, nat_bin[..]);
+    run_ok(r_nat[..], out);
+    assert(clutch::index_of(out[..], "NAT=36") >= 0);
+
     write_stdout("export_test: ok\n");
 }

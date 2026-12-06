@@ -185,21 +185,31 @@ fn probe_cc_version_line(cc_path: const u8[:], style: i32, out: u8[>..]&) {
     out.append("unknown");
 }
 
-fn find_mingw_root(shims_dir: const u8[:], self_exe_path: const u8[:], out: u8[>..]&) -> bool {
-    out.clear();
-    var gcc_p: u8[>..] = [];
-    guard find_tool_safe("gcc", shims_dir, self_exe_path, gcc_p) else { return false; }
-    var gcc_bin: u8[>..] = [];
-    dir_of_path(gcc_p[..], gcc_bin);
+fn probe_mingw_root_beside(
+    tool_path:  const u8[:],
+    root_out:   u8[>..]&,
+    triple_out: u8[..48]&,
+) -> bool {
+    root_out.clear();
+    triple_out.clear();
+    var tool_bin: u8[>..] = [];
+    dir_of_path(tool_path, tool_bin);
     var root: u8[>..] = [];
-    dir_of_path(gcc_bin[..], root);
+    dir_of_path(tool_bin[..], root);
     guard root.len > 0 else { return false; }
+
+    let triples: (const u8[:])[2] = ["x86_64-w64-mingw32", "aarch64-w64-mingw32"];
     var probe: u8[>..] = [];
-    probe.append(root[..]);
-    probe.append("/x86_64-w64-mingw32");
-    if is_dir(probe[..]) {
-        out.append(root[..]);
-        return true;
+    for t in triples {
+        probe.clear();
+        probe.append(root[..]);
+        probe.push('/');
+        probe.append(t);
+        if is_dir(probe[..]) {
+            root_out.append(root[..]);
+            clutch::set_bounded(triple_out, t);
+            return true;
+        }
     }
     return false;
 }
@@ -220,6 +230,21 @@ fn find_llvm_clang_on_windows(shims_dir: const u8[:], self_exe_path: const u8[:]
         }
     }
     return false;
+}
+
+fn find_mingw_root_and_triple(
+    clang_path:    const u8[:],
+    shims_dir:     const u8[:],
+    self_exe_path: const u8[:],
+    root_out:      u8[>..]&,
+    triple_out:    u8[..48]&,
+) -> bool {
+    if clang_path.len > 0 && probe_mingw_root_beside(clang_path, root_out, triple_out) {
+        return true;
+    }
+    var gcc_p: u8[>..] = [];
+    guard find_tool_safe("gcc", shims_dir, self_exe_path, gcc_p) else { return false; }
+    return probe_mingw_root_beside(gcc_p[..], root_out, triple_out);
 }
 
 fn find_sibling_tool(cc_path: const u8[:], tool_name: const u8[:], out: u8[>..]&) -> bool {
@@ -397,16 +422,20 @@ fn resolve_toolchain_explicit(
 
     var cc_found: u8[>..] = [];
     if req == "mingw-clang" {
-        var mingw_root: u8[>..] = [];
+        var mingw_root:   u8[>..]  = [];
+        var mingw_triple: u8[..48] = [];
         guard find_llvm_clang_on_windows(shims_dir[..], self_exe_path, cc_found) else {
             err_out.append("mingw-clang requested but clang was not found");
             return false;
         }
-        guard find_mingw_root(shims_dir[..], self_exe_path, mingw_root) else {
-            err_out.append("mingw-clang requested but MinGW x86_64-w64-mingw32 sysroot was not found beside gcc");
+        guard find_mingw_root_and_triple(cc_found[..], shims_dir[..], self_exe_path, mingw_root, mingw_triple) else {
+            err_out.append("mingw-clang requested but MinGW sysroot (x86_64/aarch64-w64-mingw32) was not found beside clang or gcc");
             return false;
         }
-        push_arg_ref(out.abi_flags, out.path_arena, "--target=x86_64-w64-mingw32");
+        var target_flag: u8[>..] = [];
+        target_flag.append("--target=");
+        target_flag.append(mingw_triple[..]);
+        push_arg_ref(out.abi_flags, out.path_arena, target_flag[..]);
         var sysroot_flag: u8[>..] = [];
         sysroot_flag.append("--sysroot=");
         sysroot_flag.append(mingw_root[..]);
@@ -485,9 +514,10 @@ fn resolve_toolchain(
     let is_win = clutch_sys::host_os() == 1;
     var cc_found: u8[>..] = [];
     if is_win {
-        var mingw_root: u8[>..] = [];
+        var mingw_root:   u8[>..]  = [];
+        var mingw_triple: u8[..48] = [];
         if find_llvm_clang_on_windows(shims_dir[..], self_exe_path, cc_found) &&
-            find_mingw_root(shims_dir[..], self_exe_path, mingw_root) {
+            find_mingw_root_and_triple(cc_found[..], shims_dir[..], self_exe_path, mingw_root, mingw_triple) {
             return resolve_toolchain_explicit("mingw-clang", goose_home, self_exe_path, out, err_out);
         }
         if find_tool_safe("gcc", shims_dir[..], self_exe_path, cc_found) {

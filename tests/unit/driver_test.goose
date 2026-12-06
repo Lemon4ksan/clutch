@@ -158,10 +158,74 @@ fn test_toolchain_skips_self_and_distinct_abi_shims() {
     let _ = clutch_sys::remove_tree(gh[..]);
 }
 
+fn test_build_sidecar_parser_and_auto_prune() {
+    // 1. `.build` parser handles comments, lists, scalars, platform suffixes, and cmake_target.
+    let bf_src = """
+        // sidecar comment
+        /* block comment */
+        c_sources = ["a.c", "sub/b.c"];
+        c_sources_windows = "win.c";
+        c_include = ["inc"];
+        c_defines = ["FOO=1", "BAR=\"ok\""];
+        c_flags_cc_linux = ["-Wall"];
+        c_flags_msvc = ["/W3"];
+        c_libs_macos = ["z"];
+        cmake_target = "ext_tgt";
+    """;
+    var bundle = clutch_cli::ExportNativeBundle { .. };
+    clutch_cli::parse_build_sidecar_text(bf_src, bundle);
+    assert(clutch_cli::bundle_has_item(bundle.items[..], bundle.arena, clutch_cli::EXP_SCOPE_ALL, clutch_cli::EXP_KIND_SRC, "a.c"));
+    assert(clutch_cli::bundle_has_item(bundle.items[..], bundle.arena, clutch_cli::EXP_SCOPE_ALL, clutch_cli::EXP_KIND_SRC, "sub/b.c"));
+    assert(clutch_cli::bundle_has_item(bundle.items[..], bundle.arena, clutch_cli::EXP_SCOPE_WIN, clutch_cli::EXP_KIND_SRC, "win.c"));
+    assert(clutch_cli::bundle_has_item(bundle.items[..], bundle.arena, clutch_cli::EXP_SCOPE_ALL, clutch_cli::EXP_KIND_INC_DIR, "inc"));
+    assert(clutch_cli::bundle_has_item(bundle.items[..], bundle.arena, clutch_cli::EXP_SCOPE_ALL, clutch_cli::EXP_KIND_DEF, "FOO=1"));
+    assert(clutch_cli::bundle_has_item(bundle.items[..], bundle.arena, clutch_cli::EXP_SCOPE_LINUX, clutch_cli::EXP_KIND_FLG_CC, "-Wall"));
+    assert(clutch_cli::bundle_has_item(bundle.items[..], bundle.arena, clutch_cli::EXP_SCOPE_ALL, clutch_cli::EXP_KIND_FLG_MSVC, "/W3"));
+    assert(clutch_cli::bundle_has_item(bundle.items[..], bundle.arena, clutch_cli::EXP_SCOPE_MACOS, clutch_cli::EXP_KIND_LIB, "z"));
+    assert(clutch_cli::bundle_has_item(bundle.items[..], bundle.arena, clutch_cli::EXP_SCOPE_ALL, clutch_cli::EXP_KIND_TODO, "cmake_target=ext_tgt"));
+
+    // 2. maybe_auto_prune skips when (0, 0), stamps & removes stale tmp files when enabled, and throttles repeats.
+    var p_root: u8[>..] = [];
+    p_root.append("build/tmp_autoprune_");
+    clutch::append_i64(p_root, clutch_sys::pid());
+    let _ = clutch_sys::remove_tree(p_root[..]);
+    assert(clutch_sys::mkdir_p(p_root[..]));
+
+    clutch_cli::maybe_auto_prune(p_root[..], p_root[..], 0, 0);
+    var stamp_p: u8[>..] = [];
+    stamp_p.append(p_root[..]);
+    stamp_p.append("/.last_prune");
+    assert(!file_exists(stamp_p[..]));
+
+    var stale_sub: u8[>..] = [];
+    stale_sub.append(p_root[..]);
+    stale_sub.append("/cache/ab");
+    assert(clutch_sys::mkdir_p(stale_sub[..]));
+    stale_sub.append("/deadbeef.tmp.1.o");
+    assert(write_file(stale_sub[..], "partial"));
+
+    clutch_cli::maybe_auto_prune(p_root[..], p_root[..], 4, 14);
+    assert(file_exists(stamp_p[..]));
+    assert(!file_exists(stale_sub[..]));
+
+    // Second immediate call is throttled by `.last_prune` so newly created .tmp. survives.
+    assert(write_file(stale_sub[..], "partial2"));
+    clutch_cli::maybe_auto_prune(p_root[..], p_root[..], 4, 14);
+    assert(file_exists(stale_sub[..]));
+
+    let _ = clutch_sys::remove_tree(p_root[..]);
+
+    // 3. Flag table & sanitizer error checks.
+    assert(clutch_cli::goose_flag_takes_value("--color"));
+    assert(clutch_cli::goose_flag_takes_value("--stdlib"));
+    assert(clutch_cli::build_flag_takes_value("--stack-reserve"));
+}
+
 fn main() {
     test_parse_cc_and_msvc_argv();
     test_rsp_quoting_windows_paths_with_spaces();
     test_cache_ignores_partial_tmp_and_publishes_atomically();
     test_toolchain_skips_self_and_distinct_abi_shims();
+    test_build_sidecar_parser_and_auto_prune();
     print("driver_test: ok\n");
 }

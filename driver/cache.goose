@@ -409,3 +409,50 @@ fn cache_clear(cache_root: const u8[:]) -> bool {
     if is_dir(sub[..]) && !clutch_sys::remove_tree(sub[..]) { ok = false; }
     return ok;
 }
+
+fn prune_stale_sessions(goose_home: const u8[:], now_sec: i64, max_age_sec: i64) {
+    guard goose_home.len > 0 else { return; }
+    var sess_dir: u8[>..] = [];
+    sess_dir.append(goose_home);
+    sess_dir.append("/clutch/sessions");
+    guard is_dir(sess_dir[..]) else { return; }
+
+    var entries: u8[>..] = [];
+    guard list_dir(sess_dir[..], entries) else { return; }
+    var rem:  const u8[:] = entries[..];
+    var full: u8[>..]     = [];
+    while rem.len > 0 {
+        let nm, rest = clutch::take_next_line(rem);
+        rem = rest;
+        if !clutch::starts_with(nm, "sess-") && !clutch::starts_with(nm, "bloat-bin-") { continue; }
+        full.clear();
+        full.append(sess_dir[..]);
+        full.push('/');
+        full.append(nm);
+        let mt = clutch_sys::file_mtime(full[..]);
+        if mt > 0 && (now_sec - mt) > max_age_sec {
+            let _ = delete_file(full[..]);
+        }
+    }
+}
+
+// Bounds object-cache growth opportunistically at most once per 24 hours.
+fn maybe_auto_prune(cache_root: const u8[:], goose_home: const u8[:], max_gb: i64, max_days: i64) {
+    guard cache_root.len > 0 && (max_gb > 0 || max_days > 0) else { return; }
+    var stamp: u8[>..] = [];
+    stamp.append(cache_root);
+    stamp.append("/.last_prune");
+    let now_sec = time_ns() / 1000000000;
+    if file_exists(stamp[..]) {
+        let mt = clutch_sys::file_mtime(stamp[..]);
+        if mt > 0 && (now_sec - mt) < 86400 { return; }
+    }
+    guard clutch_sys::mkdir_p(cache_root) else { return; }
+    let _ = write_file(stamp[..], "1\n");
+    var removed: i64 = 0;
+    var freed:   i64 = 0;
+    let gb_limit = if max_gb > 0 { max_gb * 1024 * 1024 * 1024 } else { 0 };
+    let age_limit = if max_days > 0 { max_days * 86400 } else { 0 };
+    cache_prune(cache_root, gb_limit, age_limit, removed, freed);
+    prune_stale_sessions(goose_home, now_sec, 86400);
+}

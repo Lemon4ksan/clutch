@@ -63,6 +63,7 @@ artifacts by SHA-256 content key, and links via `@objs.rsp`.
 Download the archive for your platform and `SHA256SUMS.txt` from [GitHub
 Releases](https://github.com/Lemon4ksan/clutch/releases):
 
+<!-- x-release-please-start-version -->
 - Linux `x86_64`: `clutch-v0.1.0-linux-x64.tar.gz`
 - macOS `arm64`: `clutch-v0.1.0-macos-arm64.tar.gz`
 - Windows `x86_64`: `clutch-v0.1.0-windows-x64.zip`
@@ -91,6 +92,7 @@ Expand-Archive .\clutch-v0.1.0-windows-x64.zip -DestinationPath "$env:USERPROFIL
 # Add "$env:USERPROFILE\.local\bin" to PATH if not already present
 clutch doctor
 ```
+<!-- x-release-please-end -->
 
 ### Build from source
 
@@ -167,7 +169,7 @@ version.
 | `clutch run [clutch-opts] <file.goose> [goose-opts...] [-- <prog-args...>]` | Build into a deterministic cached binary under `$GOOSE_HOME/clutch/run/`, run it with `<prog-args...>`, and propagate the child exit code. |
 | `clutch init [--force]` | Write a commented starter `clutch.toml` in the current directory (refuses to overwrite unless `--force` is passed). |
 | `clutch bloat [--last \| --from-c main.c \| --diff <before.json> <after.json> \| <file.goose>]` | Report per-namespace C size, `.text`/`.rodata`, compile time, peak RSS, and specialization families, or diff two reports (`--sort text\|time\|rodata\|cbytes\|rss\|fns`, `--top N`, `--table\|--json\|--md`). |
-| `clutch export <file.goose> -o <out_dir> [--lib static\|shared]` | Export a standalone multi-file C11 project with `CMakeLists.txt`, `Makefile`, and `compile_commands.json`. |
+| `clutch export <file.goose> -o <out_dir> [--lib static\|shared]` | Export a standalone multi-file C11 project with `CMakeLists.txt`, `Makefile`, `compile_commands.json`, and bundled `<stem>.build` native C sidecar assets. |
 | `clutch dll <build\|status\|clean> [name] [--force] [--dll-debug]` | Build, inspect, restore, or clean Level 2 precompiled `--shared` DLL targets from `clutch.toml`. |
 | `clutch cache <status\|prune [--max-gb N] [--max-days D]\|clear>` | Inspect, prune, or clear the content-addressed `.o` shard cache. |
 | `clutch doctor` | Print resolved `GOOSE_HOME`, `clutch.toml`, `goose`, compiler, linker, shims, host CPUs, and available RAM. |
@@ -182,8 +184,10 @@ sections are optional; run `clutch init` to generate a starter file):
 [build]
 max_shard_mb = 4
 coalesce_kb = 64
-jobs = 0          # 0 = auto (capped by CPUs and available RAM)
-lto = "none"      # "none" or "thin" (requires clang/mingw-clang/clang-cl + lld)
+jobs = 0            # 0 = auto (capped by CPUs and available RAM)
+lto = "none"        # "none" or "thin" (requires clang/mingw-clang/clang-cl + lld; native ld64 on macOS)
+cache_max_gb = 4    # opportunistic 24h cache cap (0 disables size limit)
+cache_max_days = 14 # opportunistic cache entry TTL in days (0 disables age limit)
 
 [toolchain]
 cc = "auto"       # "auto", "mingw-clang", "clang", "gcc", "clang-cl", "msvc", or path
@@ -207,7 +211,8 @@ out_header = "build/dll/kiln.h"
 ```
 
 Environment overrides: `CLUTCH_REAL_CC`, `CLUTCH_PROFILE`, `CLUTCH_OPT`,
-`CLUTCH_JOBS`, `CLUTCH_LTO`, `CLUTCH_CACHE_DIR`.
+`CLUTCH_JOBS`, `CLUTCH_LTO`, `CLUTCH_CACHE_DIR`, `CLUTCH_CACHE_MAX_GB`,
+`CLUTCH_CACHE_MAX_DAYS`.
 
 Optimization precedence is `--c-opt` > `CLUTCH_OPT` > explicit `-O*` or `/O*` on
 the CLI > `goose`'s `-O2` default, with matching `[profile.*]` and `--opt` rules

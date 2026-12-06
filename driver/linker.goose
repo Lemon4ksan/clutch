@@ -120,6 +120,28 @@ fn append_rsp_inputs(
     }
 }
 
+fn validate_thin_lto_prereqs(tc: const ResolvedToolchain&, is_macos: bool, err_out: u8[>..]&) -> bool {
+    if tc.abi_key[..] != "clang" && tc.abi_key[..] != "mingw-clang" && tc.abi_key[..] != "clang-cl" {
+        err_out.append("lto = \"thin\" requires clang, mingw-clang, or clang-cl (got ");
+        err_out.append(tc.abi_key[..]);
+        err_out.append(")");
+        return false;
+    }
+    let lld_p = clutch::path_ref_view(tc.lld_path, tc.path_arena);
+    if !is_macos && lld_p.len == 0 {
+        err_out.append("lto = \"thin\" requires lld / lld-link on PATH or beside clang");
+        return false;
+    }
+    return true;
+}
+
+fn push_thin_lto_link_flags(is_macos: bool, argv_nul: u8[>..]&) {
+    push_nul_arg(argv_nul, "-flto=thin");
+    if !is_macos {
+        push_nul_arg(argv_nul, "-fuse-ld=lld");
+    }
+}
+
 fn link_objects(
     tc:                const ResolvedToolchain&,
     cfg:               const clutch::ClutchConfig&,
@@ -134,19 +156,10 @@ fn link_objects(
     link_ms_out = 0;
     err_out.clear();
 
+    let is_macos = clutch_sys::host_os() == 3;
     let use_thin_lto = cfg.lto[..] == "thin";
     if use_thin_lto {
-        if tc.abi_key[..] != "clang" && tc.abi_key[..] != "mingw-clang" && tc.abi_key[..] != "clang-cl" {
-            err_out.append("lto = \"thin\" requires clang, mingw-clang, or clang-cl (got ");
-            err_out.append(tc.abi_key[..]);
-            err_out.append(")");
-            return false;
-        }
-        let lld_p = clutch::path_ref_view(tc.lld_path, tc.path_arena);
-        if lld_p.len == 0 {
-            err_out.append("lto = \"thin\" requires lld / lld-link on PATH or beside clang");
-            return false;
-        }
+        guard validate_thin_lto_prereqs(tc, is_macos, err_out) else { return false; }
     }
 
     guard clutch_sys::mkdir_p(work_dir) else {
@@ -187,8 +200,7 @@ fn link_objects(
         push_nul_arg(argv_nul, "-shared");
     }
     if use_thin_lto {
-        push_nul_arg(argv_nul, "-flto=thin");
-        push_nul_arg(argv_nul, "-fuse-ld=lld");
+        push_thin_lto_link_flags(is_macos, argv_nul);
     }
     append_sanitizer_link_flags(tc, active_sanitizers, argv_nul);
 

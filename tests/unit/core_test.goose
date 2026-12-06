@@ -667,6 +667,27 @@ fn test_config_path_spill_copy_and_long_start_dir() {
     delete_dir("build/tmp_long_cfg_test");
 }
 
+fn test_config_cache_prune_bounds_and_copy() {
+    var cfg = clutch::ClutchConfig { .. };
+    assert(cfg.cache_max_gb == 4);
+    assert(cfg.cache_max_days == 14);
+
+    assert(clutch::parse_config_toml("[build]\ncache_max_gb = 8\ncache_max_days = 30\n", cfg));
+    assert(cfg.cache_max_gb == 8);
+    assert(cfg.cache_max_days == 30);
+
+    var cloned = clutch::ClutchConfig { .. };
+    clutch::copy_config(cfg, cloned);
+    assert(cloned.cache_max_gb == 8);
+    assert(cloned.cache_max_days == 30);
+
+    assert(clutch::apply_env_kv("CLUTCH_CACHE_MAX_GB", "0", cfg));
+    assert(clutch::apply_env_kv("CLUTCH_CACHE_MAX_DAYS", "0", cfg));
+    assert(cfg.cache_max_gb == 0);
+    assert(cfg.cache_max_days == 0);
+    assert(!clutch::apply_env_kv("CLUTCH_CACHE_MAX_GB", "-1", cfg));
+}
+
 fn main() {
     test_bytes_helpers();
     test_sha256_nist_vectors();
@@ -678,5 +699,6 @@ fn main() {
     test_config_invalid_toml();
     test_path_ref_inline_spill_and_guards();
     test_config_path_spill_copy_and_long_start_dir();
+    test_config_cache_prune_bounds_and_copy();
     print("core_test: ok\n");
 }
