@@ -1,0 +1,12 @@
+{
+  "lsp": {
+    "goose": {
+      "initialization_options": {
+        "entryFiles": [
+          "clutch.goose",
+          "cli.goose"
+        ]
+      }
+    }
+  }
+}

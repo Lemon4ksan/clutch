@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Lemon4ksan
+
+// clutch CLI native C11 shim sidecar.
+c_sources_windows = ["shim/proc.c", "shim/fs.c"];
+c_sources_linux = ["shim/proc.c", "shim/fs.c"];
+c_sources_macos = ["shim/proc.c", "shim/fs.c"];
+c_libs_windows = ["psapi"];
+c_flags_cc_windows = ["-mstackrealign"];
+c_flags_msvc = ["/std:c11"];
+exclude = ["bin", "build", "docs", "tests"];
