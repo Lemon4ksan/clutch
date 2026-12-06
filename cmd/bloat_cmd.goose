@@ -398,18 +398,12 @@ fn bloat_from_c_file(
     if c_dir.len == 0 { c_dir.append("."); }
     var common_rt_out: u8[>..] = [];
     common_rt_out.append(c_dir[..]);
-    common_rt_out.append("/clutch_bloat_rt_");
-    clutch::append_i64(common_rt_out, clutch_sys::pid());
-    common_rt_out.append(".h");
-    var rt_base: u8[>..] = [];
-    rt_base.append("clutch_bloat_rt_");
-    clutch::append_i64(rt_base, clutch_sys::pid());
-    rt_base.append(".h");
+    common_rt_out.append("/clutch_common_rt.h");
 
     var emit_res = clutch::EmitResult { .. };
     let opts = clutch::EmitOptions {
         out_dir:             work_dir[..],
-        header_include_rel:  rt_base[..],
+        header_include_rel:  "clutch_common_rt.h",
         common_rt_out_path:  common_rt_out[..],
         max_consts_shard_mb: cfg.max_shard_mb,
         emit_files:          true,
