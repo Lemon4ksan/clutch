@@ -1,19 +1,19 @@
 # goose-sloc baseline v1 bce_measured=1
-TOTAL 27 11670 9257 95833 248 21 7
+TOTAL 27 11731 9299 96351 248 21 7
 DIR . 3 118 98 738 10 0
-DIR cmd 7 4256 3379 34819 27 0
+DIR cmd 7 4307 3418 35276 27 0
 DIR core 4 1296 1074 10459 16 2
-DIR driver 5 2014 1595 17042 48 0
+DIR driver 5 2024 1598 17103 48 0
 DIR split 6 3781 2965 30939 131 0
 DIR sys 2 205 146 1836 16 5
 FILE bin.goose 14 11 84 3 79 1 0
 FILE cli.goose 92 75 598 4 82 0 0
 FILE clutch.goose 12 12 56 3 100 0 0
-FILE cmd/bloat_cmd.goose 1033 838 8459 3 81 0 0
-FILE cmd/build_cmd.goose 1097 875 9499 9 80 0 0
+FILE cmd/bloat_cmd.goose 1033 837 8453 3 81 0 0
+FILE cmd/build_cmd.goose 1101 877 9523 9 80 0 0
 FILE cmd/cache_cmd.goose 177 166 1425 3 94 0 0
 FILE cmd/dll_cmd.goose 523 462 4454 3 88 0 0
-FILE cmd/export_cmd.goose 817 584 6348 3 71 0 0
+FILE cmd/export_cmd.goose 864 622 6787 3 72 0 0
 FILE cmd/export_native.goose 572 425 4471 3 74 0 0
 FILE cmd/init_cmd.goose 37 29 163 3 78 0 0
 FILE core/bytes.goose 240 200 1801 5 83 0 1
@@ -21,7 +21,7 @@ FILE core/config.goose 765 647 6300 3 85 0 0
 FILE core/hash.goose 174 137 1519 3 79 0 1
 FILE core/path.goose 117 90 839 5 77 0 0
 FILE driver/argv.goose 222 174 2282 4 78 0 0
-FILE driver/cache.goose 411 341 3306 12 83 0 0
+FILE driver/cache.goose 421 344 3367 12 82 0 0
 FILE driver/linker.goose 232 177 1739 10 76 0 0
 FILE driver/pool.goose 488 382 3926 12 78 0 0
 FILE driver/toolchain.goose 661 521 5789 10 79 0 0

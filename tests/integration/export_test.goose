@@ -229,5 +229,45 @@ fn main() {
     run_ok(r_nat[..], out);
     assert(clutch::index_of(out[..], "NAT=36") >= 0);
 
+    // 5. Export space-named target and space-containing native sidecar paths.
+    let sp_dir = "build/it_export/sp proj";
+    let _ = clutch_sys::remove_tree(sp_dir);
+    assert(clutch_sys::mkdir_p("build/it_export/sp proj/my inc"));
+    assert(clutch_sys::mkdir_p("build/it_export/sp proj/nat src"));
+    assert(write_file("build/it_export/sp proj/my inc/helper.h", "int sp_helper(int x);\n"));
+    assert(write_file("build/it_export/sp proj/nat src/my helper.c", "#include \"helper.h\"\nint sp_helper(int x) { return x + 1; }\n"));
+    assert(write_file(
+        "build/it_export/sp proj/my space app.build",
+        "c_sources = [\"nat src/my helper.c\"];\nc_include = [\"my inc\"];\n",
+    ));
+    assert(write_file(
+        "build/it_export/sp proj/my space app.goose",
+        "import std;\nextern fn sp_helper(x: i32) -> i32;\nfn main() { assert(sp_helper(4) == 5); }\n",
+    ));
+
+    let sp_out = "build/it_export/sp out";
+    let _ = clutch_sys::remove_tree(sp_out);
+    var a5: u8[>..] = [];
+    push_arg(a5, bin_p[..]);
+    push_arg(a5, "export");
+    push_arg(a5, "build/it_export/sp proj/my space app.goose");
+    push_arg(a5, "-o");
+    push_arg(a5, sp_out);
+    run_ok(a5[..], out);
+
+    var sp_cm: u8[>..] = [];
+    assert(read_file("build/it_export/sp out/CMakeLists.txt", sp_cm));
+    assert(clutch::index_of(sp_cm[..], "project(my_space_app C)") >= 0);
+    assert(clutch::index_of(sp_cm[..], "add_executable(my_space_app ") >= 0);
+    assert(clutch::index_of(sp_cm[..], "\"native/nat src/my helper.c\"") >= 0);
+    assert(clutch::index_of(sp_cm[..], "\"${CMAKE_CURRENT_SOURCE_DIR}/include/native/my inc\"") >= 0);
+
+    var sp_mk: u8[>..] = [];
+    assert(read_file("build/it_export/sp out/Makefile", sp_mk));
+    assert(clutch::index_of(sp_mk[..], "ifeq ($(OS),Windows_NT)") >= 0);
+    assert(clutch::index_of(sp_mk[..], "CC = gcc") >= 0);
+    assert(clutch::index_of(sp_mk[..], "-I\"include/native/my inc\"") >= 0);
+    assert(clutch::index_of(sp_mk[..], "TARGET = my_space_app$(TARGET_EXT)") >= 0);
+
     write_stdout("export_test: ok\n");
 }

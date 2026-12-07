@@ -640,12 +640,16 @@ fn run_intercept(argv0: const u8[:], cc_args: const u8[:][:]) -> i32 {
         var tmp_p: u8[>..] = [];
         dir_of_path(c_in_path, tmp_p);
         if tmp_p.len == 0 { tmp_p.append("."); }
-        let bd_len = tmp_p.len;
+        tmp_p.append("/clutch_shards");
+        if !cfg.keep_shards {
+            tmp_p.push('_');
+            clutch::append_i64(tmp_p, clutch_sys::pid());
+            tmp_p.push('_');
+            clutch::append_i64(tmp_p, clock_ns());
+        }
+        let _ = clutch::path_ref_set(shard_work_ref, path_arena, tmp_p[..]);
         tmp_p.append("/clutch_common_rt.h");
         let _ = clutch::path_ref_set(common_rt_ref, path_arena, tmp_p[..]);
-        while tmp_p.len > bd_len { tmp_p.pop(); }
-        tmp_p.append("/clutch_shards");
-        let _ = clutch::path_ref_set(shard_work_ref, path_arena, tmp_p[..]);
     }
     let shard_work_dir = clutch::path_ref_view(shard_work_ref, path_arena);
     let common_rt_out = clutch::path_ref_view(common_rt_ref, path_arena);

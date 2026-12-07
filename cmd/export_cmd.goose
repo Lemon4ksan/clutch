@@ -150,6 +150,44 @@ fn bundle_has_scope_kind(bundle: const ExportNativeBundle&, scope: i32, kind: i3
     return false;
 }
 
+fn is_safe_target_byte(c: u8) -> bool {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
+}
+
+fn sanitize_export_target_name(raw: const u8[:], out: u8[>..]&) {
+    out.clear();
+    for i in raw.len {
+        let c = raw[i];
+        out.push(if is_safe_target_byte(c) { c } else { '_' });
+    }
+    if out.len == 0 {
+        out.append("app");
+        return;
+    }
+    if out[0] == '-' {
+        var prefixed: u8[>..] = [];
+        prefixed.push('_');
+        prefixed.append(out[..]);
+        out.clear();
+        out.append(prefixed[..]);
+    }
+}
+
+fn append_cmake_escaped_bytes(cm: u8[>..]&, s: const u8[:]) {
+    for i in s.len {
+        let c = s[i];
+        if c == '\\' || c == '"' { cm.push('\\'); }
+        cm.push(c);
+    }
+}
+
+fn append_cmake_quoted(cm: u8[>..]&, prefix: const u8[:], val: const u8[:]) {
+    cm.push('"');
+    append_cmake_escaped_bytes(cm, prefix);
+    append_cmake_escaped_bytes(cm, val);
+    cm.push('"');
+}
+
 fn append_cmake_items_cmd(
     cm:          u8[>..]&,
     indent:      const u8[:],
@@ -179,8 +217,7 @@ fn append_cmake_items_cmd(
     for &it in list {
         if it.scope != scope || it.kind != kind { continue; }
         cm.push(' ');
-        cm.append(prefix);
-        cm.append(clutch::path_ref_view(it.val, arena));
+        append_cmake_quoted(cm, prefix, clutch::path_ref_view(it.val, arena));
     }
     cm.append(")\n");
 }
@@ -265,7 +302,7 @@ fn append_cmake_header_and_sources(
     for &nsrc in bundle.copied_sources {
         if nsrc.scope == EXP_SCOPE_ALL {
             cm.append("  ");
-            cm.append(clutch::path_ref_view(nsrc.val, bundle.arena));
+            append_cmake_quoted(cm, "", clutch::path_ref_view(nsrc.val, bundle.arena));
             cm.push('\n');
         }
     }
@@ -339,6 +376,19 @@ fn write_export_cmake(
     return write_out_subfile(out_dir, "CMakeLists.txt", cm[..]);
 }
 
+fn append_mk_item_token(mk: u8[>..]&, prefix: const u8[:], val: const u8[:], quote_spaces: bool) {
+    let has_sp = clutch::index_of_byte(val, ' ') >= 0 || clutch::index_of_byte(prefix, ' ') >= 0;
+    if quote_spaces && has_sp {
+        mk.append(prefix);
+        mk.push('"');
+        mk.append(val);
+        mk.push('"');
+    } else {
+        mk.append(prefix);
+        mk.append(val);
+    }
+}
+
 fn append_mk_items(
     mk:     u8[>..]&,
     lhs:    const u8[:],
@@ -356,12 +406,12 @@ fn append_mk_items(
         }
     }
     guard has_any else { return; }
+    let quote_spaces = lhs != "SRCS +=";
     mk.append(lhs);
     for &it in list {
         if it.scope != scope || it.kind != kind { continue; }
         mk.push(' ');
-        mk.append(prefix);
-        mk.append(clutch::path_ref_view(it.val, arena));
+        append_mk_item_token(mk, prefix, clutch::path_ref_view(it.val, arena), quote_spaces);
     }
     mk.push('\n');
 }
@@ -406,7 +456,7 @@ fn append_mk_target_rules(mk: u8[>..]&, target_name: const u8[:], lib_mode: cons
         mk.append(target_name);
         mk.append("$(TARGET_EXT)\n\n$(TARGET): $(OBJS)\n\t$(CC) -o $@ $(OBJS) $(LDFLAGS)\n");
     }
-    mk.append("\n%.o: %.c include/common_rt.h\n\t$(CC) $(CFLAGS) -c $< -o $@\n\nclean:\n\trm -f $(OBJS) $(TARGET)\n");
+    mk.append("\n%.o: %.c include/common_rt.h\n\t$(CC) $(CFLAGS) -c \"$<\" -o \"$@\"\n\nclean:\n\trm -f $(OBJS) $(TARGET)\n");
 }
 
 fn write_export_makefile(
@@ -417,7 +467,7 @@ fn write_export_makefile(
     bundle:      const ExportNativeBundle&,
 ) -> bool {
     var mk: u8[>..] = [];
-    mk.append("CC ?= cc\nCFLAGS ?= -O2 -std=c11 -Iinclude");
+    mk.append("ifeq ($(OS),Windows_NT)\nifeq ($(origin CC),default)\nCC = gcc\nendif\nelse\nifeq ($(origin CC),default)\nCC = cc\nendif\nUNAME_S := $(shell uname -s)\nendif\n\nCFLAGS ?= -O2 -std=c11 -Iinclude");
     if lib_mode == "shared" { mk.append(" -fPIC"); }
     mk.push('\n');
     append_mk_items(mk, "CFLAGS +=", "-I", bundle.copied_inc_dirs[..], bundle.arena, EXP_SCOPE_ALL, EXP_KIND_INC_DIR);
@@ -437,7 +487,7 @@ fn write_export_makefile(
             mk.append(clutch::path_ref_view(nsrc.val, bundle.arena));
         }
     }
-    mk.append("\n\nUNAME_S := $(shell uname -s)\nifeq ($(OS),Windows_NT)\nTARGET_EXT = .exe\nSHARED_EXT = .dll\nSHARED_FLAGS = -shared\n");
+    mk.append("\n\nifeq ($(OS),Windows_NT)\nTARGET_EXT = .exe\nSHARED_EXT = .dll\nSHARED_FLAGS = -shared\n");
     append_mk_scope_section(mk, EXP_SCOPE_WIN, bundle, "");
     mk.append("else ifeq ($(UNAME_S),Darwin)\nTARGET_EXT =\nSHARED_EXT = .dylib\nSHARED_FLAGS = -dynamiclib\n");
     append_mk_scope_section(mk, EXP_SCOPE_MACOS, bundle, "-lm -lpthread");
@@ -699,11 +749,14 @@ fn export_emit_and_write(
     collect_and_bundle_native(src_file, stem, out_dir, bundle);
     warn_unresolved_native_todos(bundle);
 
-    if want_cmake && !write_export_cmake(out_dir, stem, lib_mode, emit_res, bundle) {
+    var safe_target: u8[>..] = [];
+    sanitize_export_target_name(stem, safe_target);
+
+    if want_cmake && !write_export_cmake(out_dir, safe_target[..], lib_mode, emit_res, bundle) {
         write_stderr("clutch export: failed to write CMakeLists.txt\n");
         return 1;
     }
-    if want_make && !write_export_makefile(out_dir, stem, lib_mode, emit_res, bundle) {
+    if want_make && !write_export_makefile(out_dir, safe_target[..], lib_mode, emit_res, bundle) {
         write_stderr("clutch export: failed to write Makefile\n");
         return 1;
     }

@@ -219,12 +219,83 @@ fn test_build_sidecar_parser_and_auto_prune() {
     assert(clutch_cli::goose_flag_takes_value("--color"));
     assert(clutch_cli::goose_flag_takes_value("--stdlib"));
     assert(clutch_cli::build_flag_takes_value("--stack-reserve"));
+
+    // 4. Target name sanitization for `clutch export`.
+    var tgt: u8[>..] = [];
+    clutch_cli::sanitize_export_target_name("my app", tgt);
+    assert(tgt[..] == "my_app");
+    clutch_cli::sanitize_export_target_name("-bad.name", tgt);
+    assert(tgt[..] == "_-bad_name");
+    clutch_cli::sanitize_export_target_name("", tgt);
+    assert(tgt[..] == "app");
+    clutch_cli::sanitize_export_target_name("shared_lib", tgt);
+    assert(tgt[..] == "shared_lib");
+}
+
+fn test_cache_rejects_and_heals_corrupt_entries() {
+    var root: u8[>..] = [];
+    root.append("build/tmp_cache_corrupt_");
+    clutch::append_i64(root, clutch_sys::pid());
+    let _ = clutch_sys::remove_tree(root[..]);
+    assert(clutch_sys::mkdir_p(root[..]));
+
+    var key: u8[>..] = [];
+    clutch_cli::compute_shard_cache_key("gcc-1", "-O2", "aaaa", "cccc", key);
+    var dir:  u8[>..] = [];
+    var obj:  u8[>..] = [];
+    var meta: u8[>..] = [];
+    assert(clutch_cli::build_cache_entry_paths(root[..], key[..], clutch_cli::STYLE_CC, dir, obj, meta));
+
+    var src_obj: u8[>..] = [];
+    src_obj.append(root[..]);
+    src_obj.append("/seed.o");
+    var m = clutch_cli::ShardMeta { obj_bytes: 24, .. };
+    var out_obj: u8[>..] = [];
+    var out_meta = clutch_cli::ShardMeta { .. };
+
+    // (a) Truncated .o -> lookup returns false and cleans up both files.
+    assert(write_file(src_obj[..], "ELF_DUMMY_PAYLOAD_123456"));
+    var pub_obj: u8[>..] = [];
+    assert(clutch_cli::cache_publish(root[..], key[..], clutch_cli::STYLE_CC, src_obj[..], m, pub_obj));
+    assert(write_file(obj[..], "SHORT"));
+    assert(!clutch_cli::cache_lookup(root[..], key[..], clutch_cli::STYLE_CC, out_obj, out_meta));
+    assert(!file_exists(obj[..]) && !file_exists(meta[..]));
+
+    // (b) 0-byte .o -> lookup returns false and self-heals.
+    assert(write_file(src_obj[..], "ELF_DUMMY_PAYLOAD_123456"));
+    assert(clutch_cli::cache_publish(root[..], key[..], clutch_cli::STYLE_CC, src_obj[..], m, pub_obj));
+    assert(write_file(obj[..], ""));
+    assert(!clutch_cli::cache_lookup(root[..], key[..], clutch_cli::STYLE_CC, out_obj, out_meta));
+    assert(!file_exists(obj[..]) && !file_exists(meta[..]));
+
+    // (c) Corrupt .meta -> lookup returns false and self-heals.
+    assert(write_file(src_obj[..], "ELF_DUMMY_PAYLOAD_123456"));
+    assert(clutch_cli::cache_publish(root[..], key[..], clutch_cli::STYLE_CC, src_obj[..], m, pub_obj));
+    assert(write_file(meta[..], "{corrupt meta"));
+    assert(!clutch_cli::cache_lookup(root[..], key[..], clutch_cli::STYLE_CC, out_obj, out_meta));
+    assert(!file_exists(obj[..]) && !file_exists(meta[..]));
+
+    // (d) Missing .meta -> lookup returns false and deletes orphan .o.
+    assert(write_file(src_obj[..], "ELF_DUMMY_PAYLOAD_123456"));
+    assert(clutch_cli::cache_publish(root[..], key[..], clutch_cli::STYLE_CC, src_obj[..], m, pub_obj));
+    assert(delete_file(meta[..]));
+    assert(!clutch_cli::cache_lookup(root[..], key[..], clutch_cli::STYLE_CC, out_obj, out_meta));
+    assert(!file_exists(obj[..]));
+
+    // Clean republish after healing succeeds.
+    assert(write_file(src_obj[..], "ELF_DUMMY_PAYLOAD_123456"));
+    assert(clutch_cli::cache_publish(root[..], key[..], clutch_cli::STYLE_CC, src_obj[..], m, pub_obj));
+    assert(clutch_cli::cache_lookup(root[..], key[..], clutch_cli::STYLE_CC, out_obj, out_meta));
+    assert(out_meta.obj_bytes == 24 && out_meta.cache_hit);
+
+    let _ = clutch_sys::remove_tree(root[..]);
 }
 
 fn main() {
     test_parse_cc_and_msvc_argv();
     test_rsp_quoting_windows_paths_with_spaces();
     test_cache_ignores_partial_tmp_and_publishes_atomically();
+    test_cache_rejects_and_heals_corrupt_entries();
     test_toolchain_skips_self_and_distinct_abi_shims();
     test_build_sidecar_parser_and_auto_prune();
     print("driver_test: ok\n");

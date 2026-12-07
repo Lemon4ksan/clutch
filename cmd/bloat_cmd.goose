@@ -835,8 +835,8 @@ fn bloat_prepare_c_env(
     clutch::append_i64(work_dir, clutch_sys::pid());
     let _ = clutch_sys::mkdir_p(work_dir[..]);
 
-    dir_of_path(c_path, common_rt_out);
-    if common_rt_out.len == 0 { common_rt_out.append("."); }
+    common_rt_out.clear();
+    common_rt_out.append(work_dir[..]);
     common_rt_out.append("/clutch_common_rt.h");
     return true;
 }

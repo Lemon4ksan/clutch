@@ -161,7 +161,7 @@ fn parse_shard_meta(text: const u8[:], out: ShardMeta&) -> bool {
     return saw_any;
 }
 
-// Looks up a complete cached `.o`/`.obj` (never matches `*.tmp.*`), touching mtime on hit.
+// Looks up a complete cached `.o`/`.obj` (never matches `*.tmp.*`), validating size against `.meta`.
 fn cache_lookup(
     cache_root:   const u8[:],
     key:          const u8[:],
@@ -176,19 +176,25 @@ fn cache_lookup(
     var meta: u8[>..] = [];
     guard build_cache_entry_paths(cache_root, key, style, dir, obj, meta) else { return false; }
     guard file_exists(obj[..]) else { return false; }
-    let sz = clutch_sys::file_size(obj[..]);
-    guard sz > 0 else { return false; }
 
+    let sz = clutch_sys::file_size(obj[..]);
     var meta_txt: u8[>..] = [];
-    if file_exists(meta[..]) && read_file(meta[..], meta_txt) {
-        let _ = parse_shard_meta(meta_txt[..], out_meta);
+    let valid = sz > 0 &&
+        file_exists(meta[..]) &&
+        read_file(meta[..], meta_txt) &&
+        parse_shard_meta(meta_txt[..], out_meta) &&
+        out_meta.obj_bytes > 0 &&
+        out_meta.obj_bytes == sz;
+    if !valid {
+        let _ = delete_file(obj[..]);
+        let _ = delete_file(meta[..]);
+        out_meta = ShardMeta { .. };
+        return false;
     }
-    out_meta.obj_bytes = sz;
+
     out_meta.cache_hit = true;
     let _ = clutch_sys::touch_mtime(obj[..]);
-    if file_exists(meta[..]) {
-        let _ = clutch_sys::touch_mtime(meta[..]);
-    }
+    let _ = clutch_sys::touch_mtime(meta[..]);
     out_obj_path.append(obj[..]);
     return true;
 }
@@ -224,6 +230,22 @@ fn cache_publish(
         guard clutch_sys::copy_file(tmp_obj_path, staged[..]) else { return false; }
         let _ = delete_file(tmp_obj_path);
     }
+
+    var pub_meta = meta;
+    if pub_meta.obj_bytes <= 0 {
+        pub_meta.obj_bytes = clutch_sys::file_size(staged[..]);
+    }
+    var meta_txt: u8[>..] = [];
+    serialize_shard_meta(pub_meta, meta_txt);
+    var staged_m: u8[>..] = [];
+    staged_m.append(staged[..base_len]);
+    staged_m.append(".meta");
+    if write_file(staged_m[..], meta_txt[..]) {
+        if !clutch_sys::atomic_rename(staged_m[..], final_m[..]) {
+            let _ = delete_file(staged_m[..]);
+        }
+    }
+
     if !clutch_sys::atomic_rename(staged[..], final_obj[..]) {
         let _ = delete_file(staged[..]);
         // On Windows, a concurrent build publishing the same SHA-256 object can hold `final_obj`
@@ -231,16 +253,6 @@ fn cache_publish(
         // object is already present and non-empty, treat it as published.
         guard file_exists(final_obj[..]) && clutch_sys::file_size(final_obj[..]) > 0 else {
             return false;
-        }
-    }
-
-    var meta_txt: u8[>..] = [];
-    serialize_shard_meta(meta, meta_txt);
-    while staged.len > base_len { staged.pop(); }
-    staged.append(".meta");
-    if write_file(staged[..], meta_txt[..]) {
-        if !clutch_sys::atomic_rename(staged[..], final_m[..]) {
-            let _ = delete_file(staged[..]);
         }
     }
 
