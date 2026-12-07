@@ -42,14 +42,14 @@ jobs:
               - 'shim/**'
               - '.clang-format'
               - '.github/workflows/ci.yml'
-              - 'Justfile'
+              - 'justfile'
             goose:
               - '**/*.goose'
               - 'shim/**'
               - '*.build'
               - '.github/workflows/ci.yml'
               - '.github/actions/setup-goose/**'
-              - 'Justfile'
+              - 'justfile'
             lit:
               - '**/*.goose'
               - 'shim/**'
