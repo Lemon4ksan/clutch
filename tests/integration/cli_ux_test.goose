@@ -2,6 +2,9 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Integration tests for CLI UX: `clutch build -O0`, `clutch run -- ...`, `clutch init`, and per-subcommand `--help`.
+//
+// RUN: goose build -o %t.exe %s
+// RUN: %t.exe
 import std;
 import os;
 import cli from "../..";
@@ -162,6 +165,8 @@ fn test_clutch_run_and_exit_code(bin_p: const u8[:]) {
     push_arg(r1, "run");
     push_arg(r1, "--cc");
     push_arg(r1, default_test_cc());
+    push_arg(r1, "--report");
+    push_arg(r1, "build/it_cli_ux/run_report.json");
     push_arg(r1, "-O0");
     push_arg(r1, prog_path);
     push_arg(r1, "--");
@@ -177,6 +182,8 @@ fn test_clutch_run_and_exit_code(bin_p: const u8[:]) {
     push_arg(r2, "run");
     push_arg(r2, "--cc");
     push_arg(r2, default_test_cc());
+    push_arg(r2, "--report");
+    push_arg(r2, "build/it_cli_ux/run_report.json");
     push_arg(r2, "-O0");
     push_arg(r2, prog_path);
     push_arg(r2, "--");
@@ -193,6 +200,8 @@ fn test_clutch_run_and_exit_code(bin_p: const u8[:]) {
     push_arg(r3, "run");
     push_arg(r3, "--cc");
     push_arg(r3, default_test_cc());
+    push_arg(r3, "--report");
+    push_arg(r3, "build/it_cli_ux/run_report.json");
     push_arg(r3, "-O0");
     push_arg(r3, prog_path);
     push_arg(r3, "--");
@@ -337,6 +346,8 @@ fn test_cross_dir_config_and_dry_run_skips_dll(bin_p: const u8[:]) {
     push_arg(b_root, default_test_cc());
     push_arg(b_root, "--color");
     push_arg(b_root, "never");
+    push_arg(b_root, "--report");
+    push_arg(b_root, "build/it_cli_ux/root_report.json");
     push_arg(b_root, "-O0");
     push_arg(b_root, "-o");
     push_arg(b_root, out_exe[..]);

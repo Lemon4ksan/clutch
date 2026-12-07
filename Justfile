@@ -32,16 +32,16 @@ check:
     if (Test-Path bin.goose) { goose check bin.goose; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }
     'tests/unit','tests/integration' | Where-Object { Test-Path $_ } | ForEach-Object { Get-ChildItem -Path $_ -Filter *.goose } | ForEach-Object { goose check $_.FullName; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }
 
-# Run unit and integration test suites matching a pattern
+# Run unit and integration test suites via goose-lit
 [unix]
-test pattern="*_test.goose":
+test *pattern="":
     if [ ! -f bin/clutch ]; then just build; fi
-    for f in tests/unit/{{pattern}} tests/integration/{{pattern}}; do [ -f "$f" ] || continue; goose "$f" || exit $?; done
+    if [ -z "{{pattern}}" ]; then goose-lit tests; elif [ -e "{{pattern}}" ]; then goose-lit "{{pattern}}"; else goose-lit tests --filter "{{pattern}}"; fi
 
 [windows]
-test pattern="*_test.goose":
+test *pattern="":
     if (-not (Test-Path bin/clutch.exe)) { just build; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }
-    'tests/unit','tests/integration' | Where-Object { Test-Path $_ } | ForEach-Object { Get-ChildItem -Path $_ -Filter "{{pattern}}" } | ForEach-Object { goose $_.FullName; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }
+    if ("{{pattern}}" -eq "") { goose-lit tests } elseif (Test-Path "{{pattern}}") { goose-lit "{{pattern}}" } else { goose-lit tests --filter "{{pattern}}" }; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 # Format all Goose source files
 fmt:

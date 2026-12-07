@@ -2,6 +2,9 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Unit tests for driver/argv.goose, driver/toolchain.goose, driver/cache.goose, driver/linker.goose.
+//
+// RUN: goose build -o %t.exe %s
+// RUN: %t.exe
 import std;
 import os;
 import cli from "../..";

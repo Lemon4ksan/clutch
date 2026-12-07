@@ -2,6 +2,9 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // End-to-end integration tests for `clutch export` (executable, static lib, shared lib).
+//
+// RUN: goose build -o %t.exe %s
+// RUN: %t.exe
 import std;
 import os;
 import cli from "../..";

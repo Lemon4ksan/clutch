@@ -2,6 +2,9 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // End-to-end integration tests for `clutch bloat` (table, JSON, Markdown, --last, --from-c).
+//
+// RUN: goose build -o %t.exe %s
+// RUN: %t.exe
 import std;
 import os;
 import cli from "../..";
@@ -102,6 +105,8 @@ fn main() {
     push_arg(a4, "bloat");
     push_arg(a4, "--from-c");
     push_arg(a4, "build/it_bloat/multi.c");
+    push_arg(a4, "--report");
+    push_arg(a4, "build/it_bloat/from_c_report.json");
     push_arg(a4, "--json");
     var out4: u8[>..] = [];
     run_ok(a4[..], out4);

@@ -2,6 +2,9 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // End-to-end parity, caching, cross-test reuse, and shared-library integration tests.
+//
+// RUN: goose build -o %t.exe %s
+// RUN: %t.exe
 import std;
 import os;
 import cli from "../..";
@@ -75,6 +78,8 @@ fn test_multi_features_parity_and_warm_cache() {
     push_arg(c_argv, "--cc");
     push_arg(c_argv, default_test_cc());
     push_arg(c_argv, "--no-cache");
+    push_arg(c_argv, "--report");
+    push_arg(c_argv, "build/it_parity/last_build.json");
     push_arg(c_argv, "-O0");
     push_arg(c_argv, "-o");
     push_arg(c_argv, cl_exe[..]);
@@ -93,6 +98,8 @@ fn test_multi_features_parity_and_warm_cache() {
     push_arg(w1_argv, "build");
     push_arg(w1_argv, "--cc");
     push_arg(w1_argv, default_test_cc());
+    push_arg(w1_argv, "--report");
+    push_arg(w1_argv, "build/it_parity/last_build.json");
     push_arg(w1_argv, "-O0");
     push_arg(w1_argv, "-o");
     push_arg(w1_argv, cl_exe[..]);
@@ -101,7 +108,7 @@ fn test_multi_features_parity_and_warm_cache() {
     run_cmd_expect_ok(w1_argv[..], build_out);
 
     var last_json: u8[>..] = [];
-    assert(read_file(".clutch-last-build.json", last_json));
+    assert(read_file("build/it_parity/last_build.json", last_json));
     assert(clutch::index_of(last_json[..], "\"hits\": 0") < 0);
     assert(clutch::index_of(last_json[..], "\"misses\": 0") >= 0);
 
@@ -114,6 +121,8 @@ fn test_multi_features_parity_and_warm_cache() {
     push_arg(d_argv, "build");
     push_arg(d_argv, "--cc");
     push_arg(d_argv, default_test_cc());
+    push_arg(d_argv, "--report");
+    push_arg(d_argv, "build/it_parity/last_build.json");
     push_arg(d_argv, "-O0");
     push_arg(d_argv, "-g");
     push_arg(d_argv, "-o");
@@ -215,6 +224,8 @@ fn test_shared_library_and_c_host() {
     push_arg(a_dll, "build");
     push_arg(a_dll, "--cc");
     push_arg(a_dll, default_test_cc());
+    push_arg(a_dll, "--report");
+    push_arg(a_dll, "build/it_parity/dll_last.json");
     push_arg(a_dll, "-O0");
     push_arg(a_dll, "--shared");
     push_arg(a_dll, "--header");

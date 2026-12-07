@@ -2,6 +2,9 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Unit tests for split/canon.goose and split/type_closure.goose.
+//
+// RUN: goose build -o %t.exe %s
+// RUN: %t.exe
 import std;
 import clutch from "../..";
 

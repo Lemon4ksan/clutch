@@ -2,6 +2,9 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // End-to-end integration test for Level 2 `clutch dll` build, status, cross-branch restore, and clean.
+//
+// RUN: goose build -o %t.exe %s
+// RUN: %t.exe
 import std;
 import os;
 import cli from "../..";

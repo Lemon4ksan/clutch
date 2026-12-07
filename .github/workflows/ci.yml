@@ -42,14 +42,15 @@ jobs:
               - 'shim/**'
               - '.clang-format'
               - '.github/workflows/ci.yml'
-              - 'justfile'
+              - 'Justfile'
             goose:
               - '**/*.goose'
               - 'shim/**'
               - '*.build'
+              - '.litconfig'
               - '.github/workflows/ci.yml'
               - '.github/actions/setup-goose/**'
-              - 'justfile'
+              - 'Justfile'
             lit:
               - '**/*.goose'
               - 'shim/**'
@@ -177,6 +178,24 @@ jobs:
 
       - name: Build clutch binary
         run: just build
+
+      - name: Download goose-lit v0.1.0
+        shell: bash
+        run: |
+          LIT_DIR="${RUNNER_TEMP:-/tmp}/goose-lit-bin"
+          rm -rf "$LIT_DIR"
+          mkdir -p "$LIT_DIR"
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            curl -fsSL --retry 5 --retry-delay 2 --retry-connrefused https://github.com/Lemon4ksan/goose-lit/releases/download/v0.1.0/goose-lit-v0.1.0-linux-x64.tar.gz | tar -xz -C "$LIT_DIR"
+            chmod +x "$LIT_DIR/goose-lit"
+          elif [ "${{ runner.os }}" = "macOS" ]; then
+            curl -fsSL --retry 5 --retry-delay 2 --retry-connrefused https://github.com/Lemon4ksan/goose-lit/releases/download/v0.1.0/goose-lit-v0.1.0-macos-arm64.tar.gz | tar -xz -C "$LIT_DIR"
+            chmod +x "$LIT_DIR/goose-lit"
+          else
+            curl -fsSL --retry 5 --retry-delay 2 --retry-connrefused -o "$LIT_DIR/lit.zip" https://github.com/Lemon4ksan/goose-lit/releases/download/v0.1.0/goose-lit-v0.1.0-windows-x64.zip
+            python -c "import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" "$LIT_DIR/lit.zip" "$LIT_DIR"
+          fi
+          echo "$LIT_DIR" >> "$GITHUB_PATH"
 
       - name: Run unit and integration test suites
         run: just test

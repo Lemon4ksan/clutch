@@ -2,6 +2,9 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Unit tests for split/spec_canon.goose and specialization canonicalization in split/emit.goose.
+//
+// RUN: goose build -o %t.exe %s
+// RUN: %t.exe
 import std;
 import clutch from "../..";
 
