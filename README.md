@@ -12,6 +12,7 @@ Parallel C-backend shard compiler, content-addressed `.o` cache, bloat profiler,
 <p>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset=".github/assets/anser-rss-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset=".github/assets/anser-rss-light.svg">
     <img alt="clutch vs monolithic compiler peak worker RSS on anser" src=".github/assets/anser-rss-light.svg" width="700">
   </picture>
 </p>
@@ -89,4 +90,6 @@ Overrides: `CLUTCH_REAL_CC`, `CLUTCH_PROFILE`, `CLUTCH_OPT`, `CLUTCH_JOBS`, `CLU
 
 ## License
 
-Apache License 2.0. See [LICENSE](LICENSE). Copyright (c) 2026 Lemon4ksan (Komolov Arsenii).
+Apache License 2.0. See [LICENSE](LICENSE).
+
+Copyright (c) 2026 Lemon4ksan (Komolov Arsenii).
