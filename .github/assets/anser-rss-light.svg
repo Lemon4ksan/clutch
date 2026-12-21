@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 700 158" width="700" height="158" role="img" aria-label="clutch vs monolithic peak RSS on anser">
+<title>clutch vs monolithic peak RSS on anser</title>
+<text x="20" y="25" fill="#1f2328" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="14.5" font-weight="700">Compiling anser (302.6 MB generated C, -O2)</text>
+<text x="20" y="43" fill="#59636e" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10">Windows 10 · Ryzen 5 5500U · mingw-clang · peak per-process worker RSS (lower is better)</text>
+<text x="166" y="76" text-anchor="end" fill="#59636e" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5">monolithic cc1</text>
+<rect x="176" y="61" width="380" height="22" rx="1" fill="#eaeef2"/>
+<rect x="176" y="61" width="380" height="22" rx="1" fill="#8c959f"/>
+<text x="566" y="76" fill="#59636e" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5">4.0-5.7 GB</text>
+<text x="166" y="110" text-anchor="end" fill="#1f2328" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" font-weight="700">clutch (119 shards)</text>
+<rect x="176" y="95" width="380" height="22" rx="1" fill="#eaeef2"/>
+<rect x="176" y="95" width="40.3" height="22" rx="1" fill="#0f766e"/>
+<text x="566" y="110" fill="#1f2328" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" font-weight="700">424 MB peak</text>
+<text x="20" y="142" fill="#59636e" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10">6.67 s split · 370 ms ld.lld link · 0 ms warm C compile (119/119 shard cache hits)</text>
+</svg>
