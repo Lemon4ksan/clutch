@@ -10,11 +10,8 @@
 Parallel C-backend shard compiler, content-addressed `.o` cache, bloat profiler, portable C/CMake exporter, and DLL module manager for unmodified `goose v2026.5+`.
 
 <p>
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/anser-rss-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset=".github/assets/anser-rss-light.svg">
-    <img alt="clutch vs monolithic compiler peak worker RSS on anser" src=".github/assets/anser-rss-light.svg" width="700">
-  </picture>
+  <img src=".github/assets/anser-rss-dark.svg#gh-dark-mode-only" alt="clutch vs monolithic compiler peak worker RSS on anser" width="700">
+  <img src=".github/assets/anser-rss-light.svg#gh-light-mode-only" alt="clutch vs monolithic compiler peak worker RSS on anser" width="700">
 </p>
 
 `clutch` sits between `goose` and your C compiler (`mingw-clang`, `clang`, `gcc`, `clang-cl`, `msvc`) without patching `goose`. It splits monolithic generated C into canonicalized namespace shards, compiles them in parallel under RAM-aware limits, caches `.o` files by SHA-256 content key, and links via `@objs.rsp`.
