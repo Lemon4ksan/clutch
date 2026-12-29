@@ -153,6 +153,7 @@ fn build_shard_compile_argv_and_sig(
     shard:         const clutch::EmittedShard&,
     shard_c_path:  const u8[:],
     common_rt_dir: const u8[:],
+    orig_c_dir:    const u8[:],
     tmp_obj_path:  const u8[:],
     eff_opt:       const u8[:],
     eff_debug:     bool,
@@ -231,9 +232,15 @@ fn build_shard_compile_argv_and_sig(
         if f.len > 0 { push_sig_arg(argv_nul, flags_sig, f); }
     }
 
-    // Ensure `#include "common_rt.h"` resolves from shard dir / common_rt_dir.
+    // Ensure `#include "common_rt.h"` resolves from shard dir / common_rt_dir,
+    // and `#include "../../../pkg/..."` resolves from the original generated C dir
+    // without polluting `flags_sig` (so shard `.o` cache stays shared across hash dirs).
+    let inc_pref = if tc.style == STYLE_MSVC { "/I" } else { "-I" };
     if common_rt_dir.len > 0 {
-        push_prefixed_nul_arg(argv_nul, if tc.style == STYLE_MSVC { "/I" } else { "-I" }, common_rt_dir);
+        push_prefixed_nul_arg(argv_nul, inc_pref, common_rt_dir);
+    }
+    if orig_c_dir.len > 0 && orig_c_dir != common_rt_dir {
+        push_prefixed_nul_arg(argv_nul, inc_pref, orig_c_dir);
     }
 
     if tc.style == STYLE_MSVC {
@@ -320,6 +327,12 @@ fn compile_shards_parallel(
     var common_rt_dir: u8[>..] = [];
     dir_of_path(clutch::path_ref_view(emit.common_rt_path, emit.path_arena), common_rt_dir);
 
+    var orig_c_dir: u8[>..] = [];
+    if parsed_args.c_inputs.len > 0 {
+        dir_of_path(clutch::path_ref_view(parsed_args.c_inputs[0], parsed_args.path_arena), orig_c_dir);
+        if orig_c_dir.len == 0 { orig_c_dir.append("."); }
+    }
+
     var miss_indices:  i64[>..]      = [];
     var miss_keys:     u8[..64][>..] = [];
     var miss_argv_off: i64[>..]      = [];
@@ -369,7 +382,7 @@ fn compile_shards_parallel(
         format_tmp_obj_path(work_dir, s.name[..], tc.style, tmp_obj);
 
         build_shard_compile_argv_and_sig(
-            tc, cfg, parsed_args, s, shard_c, common_rt_dir[..], tmp_obj[..],
+            tc, cfg, parsed_args, s, shard_c, common_rt_dir[..], orig_c_dir[..], tmp_obj[..],
             eff_opt[..], eff_debug, eff_san[..], use_thin_lto,
             argv_buf, flags_sig,
         );

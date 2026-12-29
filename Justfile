@@ -21,14 +21,14 @@ build:
 [unix]
 check:
     goose check clutch.goose
-    if [ -f cli.goose ]; then goose check cli.goose; fi
+    if [ -f clutch_cli.goose ]; then goose check clutch_cli.goose; fi
     if [ -f bin.goose ]; then goose check bin.goose; fi
     for f in tests/unit/*.goose tests/integration/*.goose; do [ -f "$f" ] || continue; goose check "$f" || exit $?; done
 
 [windows]
 check:
     goose check clutch.goose; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-    if (Test-Path cli.goose) { goose check cli.goose; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }
+    if (Test-Path clutch_cli.goose) { goose check clutch_cli.goose; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }
     if (Test-Path bin.goose) { goose check bin.goose; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }
     'tests/unit','tests/integration' | Where-Object { Test-Path $_ } | ForEach-Object { Get-ChildItem -Path $_ -Filter *.goose } | ForEach-Object { goose check $_.FullName; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }
 
@@ -54,20 +54,20 @@ fmt-check:
 # Check LICENSE, NOTICE, and SPDX Apache-2.0 source headers
 [unix]
 license-check:
-    python3 tools/licensing.py --check
+    if command -v goose-dev >/dev/null 2>&1; then goose-dev licensing --check --check-license-files; else uvx --from git+https://github.com/Lemon4ksan/goose-dev.git@v0.1.0 goose-dev licensing --check --check-license-files; fi
 
 [windows]
 license-check:
-    python tools/licensing.py --check
+    if (Get-Command goose-dev -ErrorAction SilentlyContinue) { goose-dev licensing --check --check-license-files } else { uvx --from git+https://github.com/Lemon4ksan/goose-dev.git@v0.1.0 goose-dev licensing --check --check-license-files }; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 # Apply missing SPDX Apache-2.0 source headers
 [unix]
 license-fix:
-    python3 tools/licensing.py --fix
+    if command -v goose-dev >/dev/null 2>&1; then goose-dev licensing --fix; else uvx --from git+https://github.com/Lemon4ksan/goose-dev.git@v0.1.0 goose-dev licensing --fix; fi
 
 [windows]
 license-fix:
-    python tools/licensing.py --fix
+    if (Get-Command goose-dev -ErrorAction SilentlyContinue) { goose-dev licensing --fix } else { uvx --from git+https://github.com/Lemon4ksan/goose-dev.git@v0.1.0 goose-dev licensing --fix }; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 # Format C11 shims with clang-format when installed
 [unix]
@@ -102,10 +102,14 @@ shim-check:
 # Run full local CI gate (formatting, licensing, C shims, typecheck, build, tests)
 ci: fmt-check license-check shim-check check build test
 
-# Lint and format-check Python tooling with Ruff
+# Lint and format-check Python tooling with Ruff (when tools/ exists)
+[unix]
 lint:
-    ruff check tools/
-    ruff format --check tools/
+    if [ -d tools ]; then ruff check tools/ && ruff format --check tools/; else echo "no tools/ directory; skipping ruff"; fi
+
+[windows]
+lint:
+    if (Test-Path tools) { ruff check tools/; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; ruff format --check tools/; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } } else { Write-Host "no tools/ directory; skipping ruff" }
 
 # Lint Markdown documentation with goosemarklint
 md-lint *paths=".":

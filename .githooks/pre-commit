@@ -40,16 +40,11 @@ if [ -n "$STAGED_C_FILES" ] && command -v clang-format >/dev/null 2>&1; then
     fi
 fi
 
-# Verify LICENSE, NOTICE, and SPDX Apache-2.0 headers when Python is available
-PYTHON_BIN="python"
-if ! command -v python >/dev/null 2>&1; then
-    PYTHON_BIN="python3"
-fi
-
+# Verify LICENSE, NOTICE, and SPDX Apache-2.0 headers when goose-dev is available
 STAGED_LICENSE_FILES=$(git diff --cached --name-only --diff-filter=ACM | grep -E '(\.(goose|c|cpp|h|hpp|build|py|sh|ps1|bat|cmd)$|^(LICENSE|NOTICE)$)' || true)
-if [ -n "$STAGED_LICENSE_FILES" ] && command -v "$PYTHON_BIN" >/dev/null 2>&1 && [ -f "tools/licensing.py" ]; then
+if [ -n "$STAGED_LICENSE_FILES" ] && command -v goose-dev >/dev/null 2>&1; then
     echo "[pre-commit] Checking LICENSE, NOTICE, and SPDX Apache-2.0 headers..."
-    if ! "$PYTHON_BIN" tools/licensing.py --check; then
+    if ! goose-dev licensing --check --check-license-files; then
         exit 1
     fi
 fi
@@ -73,7 +68,7 @@ for file in $STAGED_FILES; do
 done
 
 echo "[pre-commit] Running typecheck..."
-for entry in clutch.goose cli.goose bin.goose; do
+for entry in clutch.goose clutch_cli.goose bin.goose; do
     if [ -f "$entry" ]; then
         if ! goose check "$entry" >/dev/null 2>&1; then
             echo "[pre-commit] ERROR: Typecheck failed for $entry"

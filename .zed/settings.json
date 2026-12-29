@@ -4,7 +4,7 @@
       "initialization_options": {
         "entryFiles": [
           "clutch.goose",
-          "cli.goose",
+          "clutch_cli.goose",
           "bin.goose"
         ]
       }

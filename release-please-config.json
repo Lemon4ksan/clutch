@@ -10,7 +10,7 @@
       "extra-files": [
         {
           "type": "generic",
-          "path": "cli.goose"
+          "path": "clutch_cli.goose"
         }
       ]
     }

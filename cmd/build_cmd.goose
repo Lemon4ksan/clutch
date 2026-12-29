@@ -27,12 +27,14 @@ import .dll_cmd;
 root struct SessionManifest {
     path_arena:   clutch::PathOverflowArena = clutch::PathOverflowArena { .. },
     req_cc:       clutch::PathRef           = clutch::PathRef { .. },
+    req_frontend: clutch::PathRef           = clutch::PathRef { .. },
     config_dir:   clutch::PathRef           = clutch::PathRef { .. },
     profile_name: u8[..64]                  = [],
     c_opt:        u8[..16]                  = [],
     cli_opt:      u8[..16]                  = [],
     lto:          u8[..16]                  = [],
     jobs:         i64                       = 0,
+    c_units:      i64                       = 0,
     max_shard_mb: i64                       = 0,
     coalesce_kb:  i64                       = -1,
     cache_root:   clutch::PathRef           = clutch::PathRef { .. },
@@ -65,12 +67,14 @@ fn append_json_i64(out: u8[>..]&, sep_key: const u8[:], val: i64) {
 fn write_session_manifest(path: const u8[:], s: const SessionManifest&) -> bool {
     var out: u8[>..] = [];
     append_kv_str(out, "req_cc", clutch::path_ref_view(s.req_cc, s.path_arena));
+    append_kv_str(out, "req_frontend", clutch::path_ref_view(s.req_frontend, s.path_arena));
     append_kv_str(out, "config_dir", clutch::path_ref_view(s.config_dir, s.path_arena));
     append_kv_str(out, "profile", s.profile_name[..]);
     append_kv_str(out, "c_opt", s.c_opt[..]);
     append_kv_str(out, "cli_opt", s.cli_opt[..]);
     append_kv_str(out, "lto", s.lto[..]);
     append_kv_i64(out, "jobs", s.jobs);
+    append_kv_i64(out, "c_units", s.c_units);
     append_kv_i64(out, "max_shard_mb", s.max_shard_mb);
     append_kv_i64(out, "coalesce_kb", s.coalesce_kb);
     append_kv_str(out, "cache_root", clutch::path_ref_view(s.cache_root, s.path_arena));
@@ -110,6 +114,7 @@ fn apply_session_rule_kv(v: const u8[:], out: SessionManifest&) {
 
 fn apply_session_scalar_kv(k: const u8[:], v: const u8[:], out: SessionManifest&) -> bool {
     if k == "req_cc" { let _ = clutch::path_ref_set(out.req_cc, out.path_arena, v); return true; }
+    if k == "req_frontend" { let _ = clutch::path_ref_set(out.req_frontend, out.path_arena, v); return true; }
     if k == "config_dir" { let _ = clutch::path_ref_set(out.config_dir, out.path_arena, v); return true; }
     if k == "cache_root" { let _ = clutch::path_ref_set(out.cache_root, out.path_arena, v); return true; }
     if k == "report_path" { let _ = clutch::path_ref_set(out.report_path, out.path_arena, v); return true; }
@@ -125,6 +130,9 @@ fn apply_session_kv(k: const u8[:], v: const u8[:], out: SessionManifest&) {
     if k == "jobs" {
         let n, ok = clutch::parse_i64(v);
         if ok { out.jobs = n; }
+    } else if k == "c_units" {
+        let n, ok = clutch::parse_i64(v);
+        if ok { out.c_units = n; }
     } else if k == "max_shard_mb" {
         let n, ok = clutch::parse_i64(v);
         if ok { out.max_shard_mb = n; }
@@ -709,7 +717,7 @@ fn has_help_flag_before_dd(args: const u8[:][:]) -> bool {
 }
 
 fn print_build_help() {
-    write_stdout("Usage:\n  clutch build [clutch-opts] <file.goose> [goose-build-opts...]\n\nBuild a Goose program using clutch's shard splitter and object cache.\n\nClutch options:\n  --cc <cc>                Compiler/ABI (auto, gcc, clang, clang-cl, cl, or path)\n  --profile <name>         Profile from clutch.toml\n  --c-opt <O0..O3|Os|Oz>   Override C optimization level for all shards\n  --opt <glob>=<opt>       Per-namespace optimization rule\n  --debug-ns <glob>        Enable -O0 -g for matching namespaces\n  --san <glob>=<sans>      Enable sanitizers for matching namespaces\n  --lto <none|thin>        Link-time optimization mode\n  -j, --jobs <N>           Parallel C compiler jobs\n  --max-shard-mb <N>       Maximum C shard size in MB\n  --coalesce-kb <N>        Coalesce tiny shards below N KB (0 disables)\n  --no-cache               Disable object shard cache\n  --keep-shards            Keep intermediate clutch_shards/ directory\n  --no-dll                 Skip [[dll]] pre-build step\n  --dll-debug              Build [[dll]] targets with debug info\n  --report <path>          Write build report JSON to <path>\n  -h, --help               Show this help message\n");
+    write_stdout("Usage:\n  clutch build [clutch-opts] <file.goose> [goose-build-opts...]\n\nBuild a Goose program using clutch's shard splitter and object cache.\n\nClutch options:\n  --cc <cc>                Compiler/ABI (auto, gcc, clang, clang-cl, cl, or path)\n  --frontend <mode|path>   Goose frontend (goose, goosew, auto, or path)\n  --c-units <N>            Split C unit count for --frontend goosew\n  --profile <name>         Profile from clutch.toml\n  --c-opt <O0..O3|Os|Oz>   Override C optimization level for all shards\n  --opt <glob>=<opt>       Per-namespace optimization rule\n  --debug-ns <glob>        Enable -O0 -g for matching namespaces\n  --san <glob>=<sans>      Enable sanitizers for matching namespaces\n  --lto <none|thin>        Link-time optimization mode\n  -j, --jobs <N>           Parallel C compiler jobs\n  --max-shard-mb <N>       Maximum C shard size in MB\n  --coalesce-kb <N>        Coalesce tiny shards below N KB (0 disables)\n  --no-cache               Disable object shard cache\n  --keep-shards            Keep intermediate clutch_shards/ directory\n  --no-dll                 Skip [[dll]] pre-build step\n  --dll-debug              Build [[dll]] targets with debug info\n  --report <path>          Write build report JSON to <path>\n  -h, --help               Show this help message\n");
 }
 
 fn print_run_help() {
@@ -847,6 +855,16 @@ fn try_clutch_scalar_flag(
         i += 2;
         return true;
     }
+    if a == "--frontend" && i + 1 < args.len {
+        let _ = clutch::path_ref_set(sess.req_frontend, sess.path_arena, args[i + 1]);
+        i += 2;
+        return true;
+    }
+    if a.len >= 11 && clutch::starts_with(a, "--frontend=") {
+        let _ = clutch::path_ref_set(sess.req_frontend, sess.path_arena, a[11..]);
+        i++;
+        return true;
+    }
     if a == "--report" && i + 1 < args.len {
         let _ = clutch::path_ref_set(sess.report_path, sess.path_arena, args[i + 1]);
         i += 2;
@@ -866,6 +884,7 @@ fn parse_next_i64_arg(args: const u8[:][:], i: i64&, min_val: i64, dst: i64&) ->
 fn try_clutch_num_flag(args: const u8[:][:], i: i64&, sess: SessionManifest&) -> bool {
     let a = args[i];
     if a == "-j" || a == "--jobs" { return parse_next_i64_arg(args, i, 1, sess.jobs); }
+    if a == "--c-units" { return parse_next_i64_arg(args, i, 1, sess.c_units); }
     if a == "--max-shard-mb" { return parse_next_i64_arg(args, i, 1, sess.max_shard_mb); }
     if a == "--coalesce-kb" { return parse_next_i64_arg(args, i, 0, sess.coalesce_kb); }
     return false;
@@ -959,6 +978,52 @@ fn set_session_config_dir(src_dir: const u8[:], sess: SessionManifest&) {
     let _ = clutch::path_ref_set(sess.config_dir, sess.path_arena, target);
 }
 
+fn try_dispatch_goosew_frontend(
+    goose_home:       const u8[:],
+    self_p:           const u8[:],
+    tc:               const ResolvedToolchain&,
+    cfg:              const clutch::ClutchConfig&,
+    sess:             const SessionManifest&,
+    goose_args:       const clutch::PathRef[:],
+    goose_args_arena: const clutch::PathOverflowArena&,
+    forced_out_path:  const u8[:],
+) -> i32 {
+    var eff_fe: u8[>..] = [];
+    if clutch::path_ref_len(sess.req_frontend) > 0 {
+        eff_fe.append(clutch::path_ref_view(sess.req_frontend, sess.path_arena));
+    } else {
+        eff_fe.append(clutch::cfg_frontend(cfg));
+    }
+    if eff_fe.len == 0 { eff_fe.append("goose"); }
+
+    let want_gw = eff_fe[..] == "goosew" || is_explicit_frontend_path(eff_fe[..]);
+    if !want_gw && eff_fe[..] != "auto" { return -1; }
+
+    var shims_dir: u8[>..] = [];
+    shims_dir.append(goose_home);
+    shims_dir.append("/clutch/shims");
+    var gw_path: u8[>..] = [];
+    let req = if eff_fe[..] == "auto" { "" } else { eff_fe[..] };
+    if resolve_goosew_binary(req, goose_home, shims_dir[..], self_p, gw_path) {
+        return exec_build_goosew_session(
+            gw_path[..],
+            tc,
+            cfg,
+            sess,
+            goose_args,
+            goose_args_arena,
+            clutch::path_ref_view(sess.cache_root, sess.path_arena),
+            clutch::path_ref_view(sess.report_path, sess.path_arena),
+            forced_out_path,
+        );
+    }
+    if want_gw {
+        write_stderr("clutch build: goosew frontend not found (set GOOSEW or pass --frontend <path>)\n");
+        return 1;
+    }
+    return -1;
+}
+
 fn cmd_build_impl(args: const u8[:][:], forced_out_path: const u8[:]) -> i32 {
     var sess = SessionManifest { .. };
     var goose_args_arena = clutch::PathOverflowArena { .. };
@@ -998,6 +1063,7 @@ fn cmd_build_impl(args: const u8[:][:], forced_out_path: const u8[:]) -> i32 {
 
     if sess.profile_name.len == 0 { clutch::set_bounded(sess.profile_name, cfg.default_profile[..]); }
     if sess.lto.len == 0 { clutch::set_bounded(sess.lto, cfg.lto[..]); }
+    if sess.jobs <= 0 && cfg.jobs > 0 { sess.jobs = cfg.jobs; }
 
     var goose_home: u8[>..] = [];
     default_goose_home(goose_home);
@@ -1020,21 +1086,7 @@ fn cmd_build_impl(args: const u8[:][:], forced_out_path: const u8[:]) -> i32 {
         write_stderr("\n");
         return 1;
     }
-    if !ensure_abi_shims(tc, goose_home[..], self_p[..]) {
-        write_stderr("clutch build: failed to prepare per-ABI compiler shims\n");
-        return 1;
-    }
     let _ = ensure_msvc_env_if_needed(tc, goose_home[..]);
-
-    if !no_dll && !is_dry_run && cfg.dlls.len > 0 {
-        let d_rc = ensure_dll_targets(cfg, tc, goose_home[..], self_p[..], "", false, dll_debug);
-        if d_rc != 0 { return d_rc; }
-    }
-
-    var needs_debug = false;
-    var needs_san = false;
-    profile_needs_debug_or_standalone(cfg, sess.profile_name[..], sess.extra_rules[..], needs_debug, needs_san);
-    if needs_debug && !has_g_or_debug { sess.injected_g = true; }
 
     default_cache_root(goose_home[..], clutch::cfg_cache_dir(cfg), buf);
     let _ = clutch::path_ref_set(sess.cache_root, sess.path_arena, buf[..]);
@@ -1047,6 +1099,27 @@ fn cmd_build_impl(args: const u8[:][:], forced_out_path: const u8[:]) -> i32 {
         }
         let _ = clutch::path_ref_set(sess.report_path, sess.path_arena, buf[..]);
     }
+
+    let gw_rc = try_dispatch_goosew_frontend(
+        goose_home[..], self_p[..], tc, cfg, sess,
+        goose_args[..], goose_args_arena, forced_out_path,
+    );
+    if gw_rc >= 0 { return gw_rc; }
+
+    if !ensure_abi_shims(tc, goose_home[..], self_p[..]) {
+        write_stderr("clutch build: failed to prepare per-ABI compiler shims\n");
+        return 1;
+    }
+
+    if !no_dll && !is_dry_run && cfg.dlls.len > 0 {
+        let d_rc = ensure_dll_targets(cfg, tc, goose_home[..], self_p[..], "", false, dll_debug);
+        if d_rc != 0 { return d_rc; }
+    }
+
+    var needs_debug = false;
+    var needs_san = false;
+    profile_needs_debug_or_standalone(cfg, sess.profile_name[..], sess.extra_rules[..], needs_debug, needs_san);
+    if needs_debug && !has_g_or_debug { sess.injected_g = true; }
 
     return exec_build_goose_session(
         goose_home[..],
@@ -1082,8 +1155,9 @@ fn goose_flag_takes_value(a: const u8[:]) -> bool {
 
 fn build_flag_takes_value(a: const u8[:]) -> bool {
     return a == "--profile" || a == "--c-opt" || a == "--lto" || a == "-j" || a == "--jobs" ||
-        a == "--max-shard-mb" || a == "--coalesce-kb" || a == "--cc" || a == "--opt" ||
-        a == "--debug-ns" || a == "--san" || a == "--report" || goose_flag_takes_value(a);
+        a == "--max-shard-mb" || a == "--coalesce-kb" || a == "--cc" || a == "--frontend" ||
+        a == "--c-units" || a == "--opt" || a == "--debug-ns" || a == "--san" ||
+        a == "--report" || goose_flag_takes_value(a);
 }
 
 fn make_run_out_path(build_args: const u8[:][:], source_file: const u8[:], out_bin: u8[>..]&) -> bool {

@@ -11,12 +11,12 @@ Visibility is organized through package facades and namespaces:
 - Public library facade: [`clutch.goose`](clutch.goose) exports
   `namespace clutch;` (`core/*` and `split/*`). Keep pure Goose parser, hash,
   path, config, and splitter modules isolated from OS/CLI FFI bindings.
-- Internal CLI facade and shims: [`cli.goose`](cli.goose),
-  [`cli.build`](cli.build), and [`bin.goose`](bin.goose) carry
+- Internal CLI facade and shims: [`clutch_cli.goose`](clutch_cli.goose),
+  [`clutch_cli.build`](clutch_cli.build), and [`bin.goose`](bin.goose) carry
   `namespace clutch_sys;` (`sys/*`, `shim/*`) and `namespace clutch_cli;`
   (`driver/*`, `cmd/*`) without polluting `clutch.goose`.
 - Zed LSP configuration: [`.zed/settings.json`](.zed/settings.json) lists
-  `["clutch.goose", "cli.goose", "bin.goose"]` as `entryFiles`. Keep every
+  `["clutch.goose", "clutch_cli.goose", "bin.goose"]` as `entryFiles`. Keep every
   `.goose` module transitively imported by those entrypoints and check for zero
   `goose check` diagnostics.
 

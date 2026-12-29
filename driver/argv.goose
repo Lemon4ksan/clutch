@@ -6,6 +6,7 @@ namespace clutch_cli;
 
 import std;
 import os;
+import goose_core from "github.com/Lemon4ksan/goose-core@v0.1.0";
 import core.bytes;
 import core.path;
 import split.scanner;
@@ -57,27 +58,11 @@ fn push_arg_ref(dst: clutch::PathRef[>..]&, arena: clutch::PathOverflowArena&, s
 }
 
 fn ascii_ends_with_ci(s: const u8[:], suffix_lower: const u8[:]) -> bool {
-    guard s.len >= suffix_lower.len else { return false; }
-    let off = s.len - suffix_lower.len;
-    guard off >= 0 && off <= s.len else { return false; }
-    let tail = s[off..];
-    guard tail.len == suffix_lower.len else { return false; }
-    for i in tail.len {
-        if clutch::ascii_lower(tail[i]) != suffix_lower[i] {
-            return false;
-        }
-    }
-    return true;
+    return goose_core::ends_with_fold(s, suffix_lower);
 }
 
 fn ascii_starts_with_ci(s: const u8[:], prefix_lower: const u8[:]) -> bool {
-    guard s.len >= prefix_lower.len else { return false; }
-    for i in prefix_lower.len {
-        if clutch::ascii_lower(s[i]) != prefix_lower[i] {
-            return false;
-        }
-    }
-    return true;
+    return goose_core::starts_with_fold(s, prefix_lower);
 }
 
 fn is_c_source_path(s: const u8[:]) -> bool {

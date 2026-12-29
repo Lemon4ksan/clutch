@@ -717,3 +717,64 @@ fn ensure_msvc_env_if_needed(tc: const ResolvedToolchain&, goose_home: const u8[
     }
     return ensure_msvc_env_raw(goose_home);
 }
+
+fn is_explicit_frontend_path(req: const u8[:]) -> bool {
+    return clutch::index_of_byte(req, '/') >= 0 || clutch::index_of_byte(req, '\\') >= 0 ||
+        ascii_ends_with_ci(req, ".exe") || ascii_ends_with_ci(req, ".cmd") || ascii_ends_with_ci(req, ".bat");
+}
+
+fn resolve_goosew_binary(
+    req_frontend:  const u8[:],
+    goose_home:    const u8[:],
+    shims_dir:     const u8[:],
+    self_exe_path: const u8[:],
+    out_path:      u8[>..]&,
+) -> bool {
+    out_path.clear();
+    let req = clutch::trim_ascii(req_frontend);
+    if req.len > 0 && is_explicit_frontend_path(req) {
+        var abs_req: u8[>..] = [];
+        if !clutch_sys::abs_path(req, abs_req) { abs_req.append(req); }
+        guard file_exists(abs_req[..]) else { return false; }
+        out_path.append(abs_req[..]);
+        return true;
+    }
+    var env_p: u8[>..] = [];
+    if env("GOOSEW", env_p) && env_p.len > 0 && file_exists(env_p[..]) {
+        out_path.append(env_p[..]);
+        return true;
+    }
+    if find_tool_safe("goosew", shims_dir, self_exe_path, out_path) {
+        return true;
+    }
+    var cand: u8[>..] = [];
+    cand.append(goose_home);
+    cand.append(if clutch_sys::host_os() == 1 { "/bin/goosew.exe" } else { "/bin/goosew" });
+    if file_exists(cand[..]) {
+        out_path.append(cand[..]);
+        return true;
+    }
+    return false;
+}
+
+fn probe_goosew_version_line(goosew_path: const u8[:], out: u8[>..]&) {
+    out.clear();
+    var argv_nul: u8[>..] = [];
+    argv_nul.append(goosew_path);
+    argv_nul.push(0);
+    argv_nul.append("--version");
+    argv_nul.push(0);
+    var captured: u8[>..] = [];
+    let _ = clutch_sys::exec_argv_capture(argv_nul[..], captured);
+    var rem: const u8[:] = captured[..];
+    while rem.len > 0 {
+        let line, rest = clutch::take_next_line(rem);
+        rem = rest;
+        let t = clutch::trim_ascii(line);
+        if t.len > 0 {
+            out.append(t);
+            return;
+        }
+    }
+    out.append("unknown");
+}

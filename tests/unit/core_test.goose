@@ -5,6 +5,8 @@
 // RUN: %t.exe
 import std;
 import os;
+import goose_core from "github.com/Lemon4ksan/goose-core@v0.1.0";
+import toml from "github.com/Lemon4ksan/goose-toml@v0.1.0";
 import clutch from "../..";
 
 fn test_bytes_helpers() {
@@ -690,6 +692,31 @@ fn test_config_cache_prune_bounds_and_copy() {
     assert(!clutch::apply_env_kv("CLUTCH_CACHE_MAX_GB", "-1", cfg));
 }
 
+fn test_config_frontend_and_c_units() {
+    var cfg = clutch::ClutchConfig { .. };
+    assert(clutch::cfg_frontend(cfg) == "goose");
+    assert(cfg.c_units == 0);
+
+    assert(clutch::parse_config_toml(
+        "[build]\nc_units = 8\n[toolchain]\nfrontend = \"goosew\"\n",
+        cfg,
+    ));
+    assert(cfg.c_units == 8);
+    assert(clutch::cfg_frontend(cfg) == "goosew");
+
+    var cloned = clutch::ClutchConfig { .. };
+    clutch::copy_config(cfg, cloned);
+    assert(cloned.c_units == 8);
+    assert(clutch::cfg_frontend(cloned) == "goosew");
+
+    assert(clutch::apply_env_kv("CLUTCH_FRONTEND", "auto", cfg));
+    assert(clutch::apply_env_kv("CLUTCH_C_UNITS", "12", cfg));
+    assert(clutch::cfg_frontend(cfg) == "auto");
+    assert(cfg.c_units == 12);
+    assert(!clutch::apply_env_kv("CLUTCH_C_UNITS", "-1", cfg));
+    assert(!clutch::apply_env_kv("CLUTCH_FRONTEND", "", cfg));
+}
+
 fn main() {
     test_bytes_helpers();
     test_sha256_nist_vectors();
@@ -702,5 +729,6 @@ fn main() {
     test_path_ref_inline_spill_and_guards();
     test_config_path_spill_copy_and_long_start_dir();
     test_config_cache_prune_bounds_and_copy();
+    test_config_frontend_and_c_units();
     print("core_test: ok\n");
 }
