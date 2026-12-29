@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/Lemon4ksan/clutch/compare/v0.2.0...v0.2.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* **split:** share shard cache across tests via GS_GL accessors, per-shard includes, and canonical bucketing ([#4](https://github.com/Lemon4ksan/clutch/issues/4)) ([bfa9d61](https://github.com/Lemon4ksan/clutch/commit/bfa9d61eee140ca5a47fe18b32092cf69f7e7561))
+
 ## [0.2.0](https://github.com/Lemon4ksan/clutch/compare/v0.1.0...v0.2.0) (2026-12-29)
 
 
