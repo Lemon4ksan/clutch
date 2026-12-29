@@ -358,8 +358,8 @@ split/emit.goose 328 clutch::emit_shard_path_str 604.00 0 0.00
 split/emit.goose 345 clutch::decl_idx_gt 49.00 0 0.00
 split/emit.goose 357 clutch::sort_decl_indices 634.00 0 0.00
 split/emit.goose 378 clutch::emit_proto_rewritten 361.00 0 0.00
-split/emit.goose 420 clutch::emit_data_def_rewritten 169.00 0 0.00
-split/emit.goose 453 clutch::scan_and_rewrite_span 2804.00 1 0.00
+split/emit.goose 420 clutch::emit_data_def_rewritten 256.00 0 0.00
+split/emit.goose 453 clutch::scan_and_rewrite_span 3125.00 1 0.00
 split/emit.goose 533 clutch::scan_types_in_span 36.00 0 0.00
 split/emit.goose 550 clutch::emit_fn_unit_header_rewritten 2355.00 0 0.00
 split/emit.goose 603 clutch::build_spec_families_json 1559.00 3 0.00
@@ -437,7 +437,7 @@ split/spec_canon.goose 85 clutch::lookup_spec_canon 199.00 0 0.00
 split/spec_canon.goose 100 clutch::spec_canon_name 404.00 8 0.00
 split/spec_canon.goose 105 clutch::append_bounded_slice 9.00 0 0.00
 split/spec_canon.goose 113 clutch::append_bounded_dec 334.00 0 0.00
-split/spec_canon.goose 133 clutch::normalize_spec_fn_pass 1544.00 2 0.00
+split/spec_canon.goose 133 clutch::normalize_spec_fn_pass 1775.00 2 0.00
 split/spec_canon.goose 191 clutch::build_spec_canon_table 1914.00 0 0.00
 split/type_closure.goose 32 clutch::reset_type_graph 1.00 0 0.00
 split/type_closure.goose 42 clutch::is_c_type_keyword 1.00 0 0.00

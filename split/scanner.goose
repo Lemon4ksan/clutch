@@ -85,6 +85,28 @@ checkfree inline fn is_c_ident_cont(c: u8) -> bool {
     return is_c_ident_start(c) || is_ascii_digit(c);
 }
 
+// True when `id_start` is immediately preceded (ignoring ASCII whitespace)
+// by C member-access operator `.` (excluding `...`) or `->`.
+fn is_member_access_ident(src: const u8[:], start_lim: i64, id_start: i64) -> bool {
+    let lo = max(0, start_lim);
+    let end = min(id_start, src.len);
+    var p = end - 1;
+    while p >= lo && p < end && is_ascii_space(src[p]) {
+        p--;
+    }
+    guard p >= lo && p < end else { return false; }
+    if src[p] == '.' {
+        if p >= lo + 2 && src[p - 1] == '.' && src[p - 2] == '.' {
+            return false;
+        }
+        return true;
+    }
+    if src[p] == '>' && p > lo && src[p - 1] == '-' {
+        return true;
+    }
+    return false;
+}
+
 // True if `pos` is preceded on its line only by horizontal whitespace.
 fn at_line_start(src: const u8[:], pos: i64) -> bool {
     var i = pos - 1;

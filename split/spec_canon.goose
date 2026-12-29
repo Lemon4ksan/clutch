@@ -152,6 +152,7 @@ fn normalize_spec_fn_pass(
     while pos < lim {
         let id_sp = next_c_ident(src, pos, lim);
         if id_sp.end <= id_sp.start { break; }
+        if is_member_access_ident(src, sp.start, id_sp.start) { continue; }
         let id = span_slice(src, id_sp);
 
         let id_s = id_sp.start;
