@@ -452,30 +452,73 @@ fn try_match_gs_gl_field(
     let eff_lim = min(lim, src.len);
     var p = max(0, after_pos);
     while p < eff_lim {
-        guard p < src.len && is_horiz_space(src[p]) else { break; }
+        if p < 0 || p >= src.len { return -1, Span { .. }; }
+        if !is_horiz_space(src[p]) { break; }
         p++;
     }
     let p_next = p + 1;
-    guard p >= 0 && p_next < eff_lim && p_next < src.len && src[p] == '-' && src[p_next] == '>' else {
+    guard p >= 0 && p < src.len && p_next >= 0 && p_next < eff_lim && p_next < src.len else {
+        return -1, Span { .. };
+    }
+    if src[p] != '-' || src[p_next] != '>' {
         return -1, Span { .. };
     }
     p += 2;
     while p < eff_lim {
-        guard p < src.len && is_horiz_space(src[p]) else { break; }
+        if p < 0 || p >= src.len { return -1, Span { .. }; }
+        if !is_horiz_space(src[p]) { break; }
         p++;
     }
-    guard p >= 0 && p < eff_lim && p < src.len && is_c_ident_start(src[p]) else {
+    guard p >= 0 && p < eff_lim && p < src.len else {
+        return -1, Span { .. };
+    }
+    if !is_c_ident_start(src[p]) {
         return -1, Span { .. };
     }
     let f_start = p;
     p++;
     while p < eff_lim {
-        guard p < src.len && is_c_ident_cont(src[p]) else { break; }
+        if p < 0 || p >= src.len { break; }
+        if !is_c_ident_cont(src[p]) { break; }
         p++;
     }
     let fld_sp = Span { start: f_start, end: p };
     let gfi = lookup_globals_field(gl_fields, src, span_slice(src, fld_sp));
     return gfi, fld_sp;
+}
+
+fn try_rewrite_gs_gl_ident(
+    src:            const u8[:],
+    id_sp:          Span,
+    lim:            i64,
+    gl_fields:      const GlobalsFieldTable&,
+    used_gl_fields: u8[>..]&,
+    rewrite_gs_gl:  bool,
+    write_body:     bool,
+    uses_gs_gl:     bool&,
+    pos:            i64&,
+    last_copy:      i64&,
+    out_rewritten:  u8[>..]&,
+) -> bool {
+    if rewrite_gs_gl {
+        let gfi, fld_sp = try_match_gs_gl_field(src, id_sp.end, lim, gl_fields);
+        if gfi >= 0 && gfi < used_gl_fields.len {
+            used_gl_fields[gfi] = 1;
+            if write_body {
+                if id_sp.start > last_copy {
+                    out_rewritten.append(span_slice(src, Span { start: last_copy, end: id_sp.start }));
+                }
+                out_rewritten.append("(*gs_gl_ptr_");
+                out_rewritten.append(span_slice(src, fld_sp));
+                out_rewritten.append("())");
+                last_copy = fld_sp.end;
+            }
+            pos = fld_sp.end;
+            return true;
+        }
+    }
+    uses_gs_gl = true;
+    return false;
 }
 
 // Rewrites identifiers inside `body_span` (skipping strings/comments) for canonical constants,
@@ -510,24 +553,12 @@ fn scan_and_rewrite_span(
         let id = span_slice(src, id_sp);
 
         if id == "GS_GL" {
-            if rewrite_gs_gl {
-                let gfi, fld_sp = try_match_gs_gl_field(src, id_sp.end, lim, gl_fields);
-                if gfi >= 0 && gfi < used_gl_fields.len {
-                    used_gl_fields[gfi] = 1;
-                    if write_body {
-                        if id_sp.start > last_copy {
-                            out_rewritten.append(span_slice(src, Span { start: last_copy, end: id_sp.start }));
-                        }
-                        out_rewritten.append("(*gs_gl_ptr_");
-                        out_rewritten.append(span_slice(src, fld_sp));
-                        out_rewritten.append("())");
-                        last_copy = fld_sp.end;
-                    }
-                    pos = fld_sp.end;
-                    continue;
-                }
+            if try_rewrite_gs_gl_ident(
+                src, id_sp, lim, gl_fields, used_gl_fields, rewrite_gs_gl, write_body,
+                uses_gs_gl, pos, last_copy, out_rewritten,
+            ) {
+                continue;
             }
-            uses_gs_gl = true;
         } else if id == "gs_globals_main" {
             uses_gs_gl = true;
         }
@@ -842,6 +873,19 @@ fn has_any_used_byte(flags: const u8[:]) -> bool {
     return false;
 }
 
+fn seed_used_gl_field_types(
+    src:            const u8[:],
+    gl_fields:      const GlobalsFieldTable&,
+    used_gl_fields: const u8[:],
+    type_seeds:     u8[>..]&,
+) {
+    for &gf, gfi in gl_fields.entries {
+        if gfi < used_gl_fields.len && used_gl_fields[gfi] != 0 {
+            scan_types_in_span(src, gf.type_span, type_seeds);
+        }
+    }
+}
+
 fn assemble_shard_with_decls(
     src:              const u8[:],
     parsed:           const ParsedC&,
@@ -869,6 +913,7 @@ fn assemble_shard_with_decls(
     // If a DL wrapper (`DECL_DL_CALL`) is used, also pull in its underlying `DECL_DL_PTR`.
     let ne = min(parsed.ext_items.len, used_ext.len);
     for ei in ne {
+        guard ei >= 0 && ei < used_ext.len && ei < parsed.ext_items.len else { break; }
         if used_ext[ei] != 0 && parsed.ext_items[ei].kind == DECL_DL_CALL {
             mark_ext_deps_in_span(src, parsed.ext_items[ei].span, ext_idx, used_ext);
         }
@@ -878,12 +923,7 @@ fn assemble_shard_with_decls(
     if uses_gs_gl && parsed.gs_globals_block.end > parsed.gs_globals_block.start {
         scan_types_in_span(src, parsed.gs_globals_block, type_seeds);
     }
-    let ngf = min(gl_fields.entries.len, used_gl_fields.len);
-    for gfi in ngf {
-        if used_gl_fields[gfi] != 0 {
-            scan_types_in_span(src, gl_fields.entries[gfi].type_span, type_seeds);
-        }
-    }
+    seed_used_gl_field_types(src, gl_fields, used_gl_fields, type_seeds);
     for gi in parsed.data_items.len {
         if gi < used_globals.len && used_globals[gi] != 0 {
             scan_types_in_span(src, parsed.data_items[gi].span, type_seeds);

@@ -519,6 +519,12 @@ fn apply_env_cache_int_kv(key: const u8[:], v: const u8[:], cfg: ClutchConfig&) 
     return -1;
 }
 
+fn apply_env_shard_int_kv(key: const u8[:], v: const u8[:], cfg: ClutchConfig&) -> i32 {
+    if key == "CLUTCH_MAX_SHARD_KB" { return if apply_nonneg_i64(v, 0, cfg.max_shard_kb) { 1 } else { 0 }; }
+    if key == "CLUTCH_COALESCE_KB" { return if apply_nonneg_i64(v, 0, cfg.coalesce_kb) { 1 } else { 0 }; }
+    return -1;
+}
+
 fn apply_env_int_kv(key: const u8[:], v: const u8[:], cfg: ClutchConfig&) -> i32 {
     if key == "CLUTCH_JOBS" {
         if v == "auto" {
@@ -528,14 +534,14 @@ fn apply_env_int_kv(key: const u8[:], v: const u8[:], cfg: ClutchConfig&) -> i32
         return if apply_nonneg_i64(v, 0, cfg.jobs) { 1 } else { 0 };
     }
     if key == "CLUTCH_C_UNITS" { return if apply_nonneg_i64(v, 0, cfg.c_units) { 1 } else { 0 }; }
-    if key == "CLUTCH_MAX_SHARD_KB" { return if apply_nonneg_i64(v, 0, cfg.max_shard_kb) { 1 } else { 0 }; }
-    if key == "CLUTCH_COALESCE_KB" { return if apply_nonneg_i64(v, 0, cfg.coalesce_kb) { 1 } else { 0 }; }
     return apply_env_cache_int_kv(key, v, cfg);
 }
 
 fn apply_env_kv(key: const u8[:], val: const u8[:], cfg: ClutchConfig&) -> bool {
     let v = trim_ascii(val);
     guard v.len > 0 else { return false; }
+    let shard_rc = apply_env_shard_int_kv(key, v, cfg);
+    if shard_rc >= 0 { return shard_rc != 0; }
     let int_rc = apply_env_int_kv(key, v, cfg);
     if int_rc >= 0 { return int_rc != 0; }
     if key == "CLUTCH_PROFILE" { return set_bounded(cfg.default_profile, v); }
