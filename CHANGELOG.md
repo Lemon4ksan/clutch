@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/Lemon4ksan/clutch/compare/v0.1.0...v0.2.0) (2026-12-29)
+
+
+### Features
+
+* **driver:** add goosew frontend, fix relative -I depth, and migrate to shared goose packages ([#2](https://github.com/Lemon4ksan/clutch/issues/2)) ([b19ac20](https://github.com/Lemon4ksan/clutch/commit/b19ac203ef691096d0252c240a1039890cfb4915))
+
 ## 0.1.0 (2026-12-07)
 
 
