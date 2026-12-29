@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.2](https://github.com/Lemon4ksan/clutch/compare/v0.2.1...v0.2.2) (2026-12-29)
+
+
+### Bug Fixes
+
+* **split:** preserve C struct member names during canonical identifier rewrites ([f9bf8d2](https://github.com/Lemon4ksan/clutch/commit/f9bf8d2694e445a7da1239699eb506219230fb7a))
+
 ## [0.2.1](https://github.com/Lemon4ksan/clutch/compare/v0.2.0...v0.2.1) (2026-12-29)
 
 
