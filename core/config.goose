@@ -31,6 +31,7 @@ struct DllTarget {
 
 root struct ClutchConfig {
     max_shard_mb:      i64               = 4,
+    max_shard_kb:      i64               = 0,
     coalesce_kb:       i64               = 64,
     c_units:           i64               = 0,
     jobs:              i64               = 0,
@@ -163,6 +164,7 @@ fn node_as_str_array(
 
 fn apply_build_node(doc: const toml::Doc&, key: const u8[:], nid: u32, cfg: ClutchConfig&) -> bool {
     if key == "max_shard_mb" { return node_as_int_min(doc, nid, 1, cfg.max_shard_mb); }
+    if key == "max_shard_kb" { return node_as_int_min(doc, nid, 0, cfg.max_shard_kb); }
     if key == "coalesce_kb" { return node_as_int_min(doc, nid, 0, cfg.coalesce_kb); }
     if key == "c_units" { return node_as_int_min(doc, nid, 0, cfg.c_units); }
     if key == "cache_max_gb" { return node_as_int_min(doc, nid, 0, cfg.cache_max_gb); }
@@ -517,6 +519,12 @@ fn apply_env_cache_int_kv(key: const u8[:], v: const u8[:], cfg: ClutchConfig&) 
     return -1;
 }
 
+fn apply_env_shard_int_kv(key: const u8[:], v: const u8[:], cfg: ClutchConfig&) -> i32 {
+    if key == "CLUTCH_MAX_SHARD_KB" { return if apply_nonneg_i64(v, 0, cfg.max_shard_kb) { 1 } else { 0 }; }
+    if key == "CLUTCH_COALESCE_KB" { return if apply_nonneg_i64(v, 0, cfg.coalesce_kb) { 1 } else { 0 }; }
+    return -1;
+}
+
 fn apply_env_int_kv(key: const u8[:], v: const u8[:], cfg: ClutchConfig&) -> i32 {
     if key == "CLUTCH_JOBS" {
         if v == "auto" {
@@ -532,6 +540,8 @@ fn apply_env_int_kv(key: const u8[:], v: const u8[:], cfg: ClutchConfig&) -> i32
 fn apply_env_kv(key: const u8[:], val: const u8[:], cfg: ClutchConfig&) -> bool {
     let v = trim_ascii(val);
     guard v.len > 0 else { return false; }
+    let shard_rc = apply_env_shard_int_kv(key, v, cfg);
+    if shard_rc >= 0 { return shard_rc != 0; }
     let int_rc = apply_env_int_kv(key, v, cfg);
     if int_rc >= 0 { return int_rc != 0; }
     if key == "CLUTCH_PROFILE" { return set_bounded(cfg.default_profile, v); }
@@ -545,11 +555,13 @@ fn apply_env_kv(key: const u8[:], val: const u8[:], cfg: ClutchConfig&) -> bool 
 
 fn apply_env_overrides(cfg: ClutchConfig&) {
     ensure_config_defaults(cfg);
-    let keys: (const u8[:])[10] = [
+    let keys: (const u8[:])[12] = [
         "CLUTCH_PROFILE",
         "CLUTCH_OPT",
         "CLUTCH_JOBS",
         "CLUTCH_C_UNITS",
+        "CLUTCH_MAX_SHARD_KB",
+        "CLUTCH_COALESCE_KB",
         "CLUTCH_LTO",
         "CLUTCH_CACHE_DIR",
         "CLUTCH_REAL_CC",

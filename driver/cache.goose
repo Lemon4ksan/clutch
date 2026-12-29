@@ -13,7 +13,7 @@ import sys.proc;
 import sys.fs;
 import .argv;
 
-const CLUTCH_CACHE_FORMAT_VER: const u8[:] = "clutch-cache-v1";
+const CLUTCH_CACHE_FORMAT_VER: const u8[:] = "clutch-cache-v2";
 
 struct ShardMeta {
     ns:           u8[..64] = [],
