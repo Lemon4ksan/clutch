@@ -682,10 +682,12 @@ fn export_parse_and_emit(
     var cfg = clutch::ClutchConfig { max_shard_mb: max_shard_mb, coalesce_kb: 64, .. };
     var canon = clutch::CanonTable { .. };
     clutch::build_canon_table(c_text[..], parsed, canon);
+    var spec_canon = clutch::SpecCanonTable { .. };
+    clutch::build_spec_canon_table(c_text[..], parsed, canon, spec_canon);
     var tg = clutch::TypeGraph { .. };
     clutch::build_type_graph(c_text[..], parsed, tg);
     var plan = clutch::PartitionPlan { .. };
-    clutch::build_partition_plan(c_text[..], parsed, cfg, "", "", plan);
+    clutch::build_partition_plan_canon(c_text[..], parsed, spec_canon, cfg, "", "", plan);
 
     let emit_opts = clutch::EmitOptions {
         out_dir:               out_dir,
@@ -696,7 +698,7 @@ fn export_parse_and_emit(
         emit_files:            true,
         inject_shared_exports: lib_mode == "shared",
     };
-    if !clutch::emit_split_project(c_text[..], parsed, canon, tg, plan, emit_opts, emit_res) {
+    if !clutch::emit_split_project_with_spec(c_text[..], parsed, canon, spec_canon, tg, plan, emit_opts, emit_res) {
         write_stderr("clutch export: failed to emit split C project\n");
         return false;
     }

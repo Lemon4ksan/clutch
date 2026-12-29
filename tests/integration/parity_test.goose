@@ -160,6 +160,7 @@ fn test_cross_test_goose_cc_passthrough() {
     let _ = clutch_sys::setenv("CLUTCH_REAL_CC", default_test_cc());
     let _ = clutch_sys::setenv("CLUTCH_OPT", "O0");
     let _ = clutch_sys::setenv("CLUTCH_CACHE_DIR", cross_cache);
+    let _ = clutch_sys::setenv("CLUTCH_COALESCE_KB", "0");
 
     // Compile cross_test_1 via `goose build --cc <clutch>` into a fresh cache
     var a1: u8[>..] = [];
@@ -174,7 +175,7 @@ fn test_cross_test_goose_cc_passthrough() {
     var out: u8[>..] = [];
     run_cmd_expect_ok(a1[..], out);
 
-    // Compile cross_test_2 via `goose build --cc <clutch>` -> dep_a shard must hit the fresh cache!
+    // Compile cross_test_2 via `goose build --cc <clutch>` -> dep_a and dep_gl shards must hit the fresh cache!
     var a2: u8[>..] = [];
     push_arg(a2, "goose");
     push_arg(a2, "build");
@@ -189,23 +190,31 @@ fn test_cross_test_goose_cc_passthrough() {
     let _ = clutch_sys::setenv("CLUTCH_REAL_CC", "");
     let _ = clutch_sys::setenv("CLUTCH_OPT", "");
     let _ = clutch_sys::setenv("CLUTCH_CACHE_DIR", "");
+    let _ = clutch_sys::setenv("CLUTCH_COALESCE_KB", "");
 
     var r1: u8[>..] = [];
     push_arg(r1, exe1[..]);
     var s1: u8[>..] = [];
     run_cmd_expect_ok(r1[..], s1);
-    assert(clutch::index_of(s1[..], "ct1:15:dep_a_ok") >= 0);
+    assert(clutch::index_of(s1[..], "ct1:15:dep_a_ok:gl=3:l=100") >= 0);
 
     var r2: u8[>..] = [];
     push_arg(r2, exe2[..]);
     var s2: u8[>..] = [];
     run_cmd_expect_ok(r2[..], s2);
-    assert(clutch::index_of(s2[..], "ct2:36:dep_a_ok") >= 0);
+    assert(clutch::index_of(s2[..], "ct2:36:dep_a_ok:gl=7:l=500") >= 0);
 
     var last_json: u8[>..] = [];
     assert(read_file(".clutch-last-build.json", last_json));
-    // dep_a shard should be reused across tests (at least 1 cache hit).
+    // Both dep_a and dep_gl (which uses GS_GL) must be reused across tests with different gs_globals_t.
     assert(clutch::index_of(last_json[..], "\"hits\": 0") < 0);
+    assert(clutch::index_of(last_json[..], "\"shard\":\"dep_gl\"") >= 0);
+    let gl_pos = clutch::index_of(last_json[..], "\"shard\":\"dep_gl\"");
+    if gl_pos >= 0 && gl_pos < last_json.len {
+        let nl_rel = clutch::index_of_byte(last_json[gl_pos..], '\n');
+        let line_end = if nl_rel >= 0 { gl_pos + nl_rel } else { last_json.len };
+        assert(clutch::index_of(last_json[gl_pos..line_end], "\"cache_hit\":true") >= 0);
+    }
 }
 
 fn test_shared_library_and_c_host() {

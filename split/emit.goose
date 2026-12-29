@@ -12,6 +12,7 @@ import core.path;
 import .scanner;
 import .canon;
 import .spec_canon;
+import .globals_canon;
 import .type_closure;
 import .partition;
 
@@ -283,11 +284,6 @@ fn emit_common_rt_header(
         out_buf.append(span_slice(src, parsed.runtime_ext));
         out_buf.push('\n');
     }
-    if parsed.includes.end > parsed.includes.start {
-        out_buf.push('\n');
-        out_buf.append(span_slice(src, parsed.includes));
-        out_buf.push('\n');
-    }
 }
 
 fn emit_ext_item_decl(src: const u8[:], ei: const DeclItem&, out: u8[>..]&) {
@@ -447,25 +443,63 @@ fn emit_data_def_rewritten(src: const u8[:], sc: const SpecCanonTable&, sp: Span
     out.push('\n');
 }
 
-// Rewrites identifiers inside `body_span` (skipping strings/comments) for canonical constants
-// and canonicalized specialization functions while recording used consts, protos, globals,
-// `GS_GL`, and type-seed identifiers.
+fn try_match_gs_gl_field(
+    src:       const u8[:],
+    after_pos: i64,
+    lim:       i64,
+    gl_fields: const GlobalsFieldTable&,
+) -> i64, Span {
+    let eff_lim = min(lim, src.len);
+    var p = max(0, after_pos);
+    while p < eff_lim {
+        guard p < src.len && is_horiz_space(src[p]) else { break; }
+        p++;
+    }
+    let p_next = p + 1;
+    guard p >= 0 && p_next < eff_lim && p_next < src.len && src[p] == '-' && src[p_next] == '>' else {
+        return -1, Span { .. };
+    }
+    p += 2;
+    while p < eff_lim {
+        guard p < src.len && is_horiz_space(src[p]) else { break; }
+        p++;
+    }
+    guard p >= 0 && p < eff_lim && p < src.len && is_c_ident_start(src[p]) else {
+        return -1, Span { .. };
+    }
+    let f_start = p;
+    p++;
+    while p < eff_lim {
+        guard p < src.len && is_c_ident_cont(src[p]) else { break; }
+        p++;
+    }
+    let fld_sp = Span { start: f_start, end: p };
+    let gfi = lookup_globals_field(gl_fields, src, span_slice(src, fld_sp));
+    return gfi, fld_sp;
+}
+
+// Rewrites identifiers inside `body_span` (skipping strings/comments) for canonical constants,
+// canonicalized specialization functions, and per-field `GS_GL->field` accessors while recording
+// used consts, protos, globals, `GS_GL`, and type-seed identifiers.
 fn scan_and_rewrite_span(
-    src:           const u8[:],
-    sp:            Span,
-    canon:         const CanonTable&,
-    spec_canon:    const SpecCanonTable&,
-    proto_idx:     const IdentIndex&,
-    global_idx:    const IdentIndex&,
-    ext_idx:       const IdentIndex&,
-    used_consts:   u8[>..]&,
-    used_protos:   u8[>..]&,
-    used_globals:  u8[>..]&,
-    used_ext:      u8[>..]&,
-    uses_gs_gl:    bool&,
-    type_seeds:    u8[>..]&,
-    out_rewritten: u8[>..]&,
-    write_body:    bool,
+    src:            const u8[:],
+    sp:             Span,
+    canon:          const CanonTable&,
+    spec_canon:     const SpecCanonTable&,
+    gl_fields:      const GlobalsFieldTable&,
+    proto_idx:      const IdentIndex&,
+    global_idx:     const IdentIndex&,
+    ext_idx:        const IdentIndex&,
+    used_consts:    u8[>..]&,
+    used_protos:    u8[>..]&,
+    used_globals:   u8[>..]&,
+    used_ext:       u8[>..]&,
+    used_gl_fields: u8[>..]&,
+    uses_gs_gl:     bool&,
+    rewrite_gs_gl:  bool,
+    type_seeds:     u8[>..]&,
+    out_rewritten:  u8[>..]&,
+    write_body:     bool,
 ) {
     var pos = sp.start;
     let lim = sp.end;
@@ -475,7 +509,26 @@ fn scan_and_rewrite_span(
         if id_sp.end <= id_sp.start { break; }
         let id = span_slice(src, id_sp);
 
-        if id == "GS_GL" || id == "gs_globals_main" {
+        if id == "GS_GL" {
+            if rewrite_gs_gl {
+                let gfi, fld_sp = try_match_gs_gl_field(src, id_sp.end, lim, gl_fields);
+                if gfi >= 0 && gfi < used_gl_fields.len {
+                    used_gl_fields[gfi] = 1;
+                    if write_body {
+                        if id_sp.start > last_copy {
+                            out_rewritten.append(span_slice(src, Span { start: last_copy, end: id_sp.start }));
+                        }
+                        out_rewritten.append("(*gs_gl_ptr_");
+                        out_rewritten.append(span_slice(src, fld_sp));
+                        out_rewritten.append("())");
+                        last_copy = fld_sp.end;
+                    }
+                    pos = fld_sp.end;
+                    continue;
+                }
+            }
+            uses_gs_gl = true;
+        } else if id == "gs_globals_main" {
             uses_gs_gl = true;
         }
         let ci = lookup_canon(canon, src, id);
@@ -731,21 +784,82 @@ fn sort_canon_order(canon: const CanonTable&, c_order: i64[>..]&) {
     }
 }
 
+fn emit_sorted_gl_field_externs(
+    src:            const u8[:],
+    gl_fields:      const GlobalsFieldTable&,
+    used_gl_fields: const u8[:],
+    order:          i64[>..]&,
+    out_buf:        u8[>..]&,
+) {
+    order.clear();
+    let ng = min(gl_fields.entries.len, used_gl_fields.len);
+    for gi in ng {
+        if used_gl_fields[gi] != 0 { order.push(gi); }
+    }
+    let n = order.len;
+    let gl_n = gl_fields.entries.len;
+    var gap: i64 = n / 2;
+    while gap > 0 {
+        for i in gap..n {
+            let cur = order[i];
+            var j: i64 = i;
+            while j >= gap && j < n {
+                let prev = j - gap;
+                if prev < 0 || prev >= n { break; }
+                let pa = order[prev];
+                if pa < 0 || pa >= gl_n || cur < 0 || cur >= gl_n { break; }
+                let pn = span_slice(src, gl_fields.entries[pa].name_span);
+                let cn = span_slice(src, gl_fields.entries[cur].name_span);
+                if !slice_gt(pn, cn) { break; }
+                order[j] = pa;
+                j = prev;
+            }
+            if j >= 0 && j < n { order[j] = cur; }
+        }
+        gap /= 2;
+    }
+    for gi in order {
+        if gi >= 0 && gi < gl_fields.entries.len {
+            let gf .= gl_fields.entries[gi];
+            let ty = span_slice(src, gf.type_span);
+            let nm = span_slice(src, gf.name_span);
+            out_buf.append("extern ");
+            out_buf.append(ty);
+            if ty.len > 0 && ty[ty.len - 1] != '*' {
+                out_buf.push(' ');
+            }
+            out_buf.append("*gs_gl_ptr_");
+            out_buf.append(nm);
+            out_buf.append("(void);\n");
+        }
+    }
+}
+
+fn has_any_used_byte(flags: const u8[:]) -> bool {
+    for b in flags {
+        if b != 0 { return true; }
+    }
+    return false;
+}
+
 fn assemble_shard_with_decls(
     src:              const u8[:],
     parsed:           const ParsedC&,
     canon:            const CanonTable&,
     spec_canon:       const SpecCanonTable&,
+    gl_fields:        const GlobalsFieldTable&,
     tg:               const TypeGraph&,
     ext_idx:          const IdentIndex&,
     core_tdecl_flags: const u8[:],
     c_order:          const i64[:],
     thunk_fn_indices: const i64[:],
     hdr_rel:          const u8[:],
+    is_entry_shard:   bool,
     uses_gs_gl:       bool,
     used_consts:      const u8[:],
     used_protos:      const u8[:],
     used_globals:     const u8[:],
+    used_gl_fields:   const u8[:],
     used_ext:         u8[>..]&,
     type_seeds:       u8[>..]&,
     scratch_order:    i64[>..]&,
@@ -760,9 +874,15 @@ fn assemble_shard_with_decls(
         }
     }
 
-    // Add type seeds from selected protos, ext_items, globals, and optional gs_globals_block.
+    // Add type seeds from selected protos, ext_items, globals, gl_fields, and optional gs_globals_block.
     if uses_gs_gl && parsed.gs_globals_block.end > parsed.gs_globals_block.start {
         scan_types_in_span(src, parsed.gs_globals_block, type_seeds);
+    }
+    let ngf = min(gl_fields.entries.len, used_gl_fields.len);
+    for gfi in ngf {
+        if used_gl_fields[gfi] != 0 {
+            scan_types_in_span(src, gl_fields.entries[gfi].type_span, type_seeds);
+        }
     }
     for gi in parsed.data_items.len {
         if gi < used_globals.len && used_globals[gi] != 0 {
@@ -785,6 +905,10 @@ fn assemble_shard_with_decls(
     out_buf.append("#include \"");
     out_buf.append(hdr_rel);
     out_buf.append("\"\n");
+    if (is_entry_shard || has_any_used_byte(used_ext[..])) && parsed.includes.end > parsed.includes.start {
+        out_buf.append(span_slice(src, parsed.includes));
+        out_buf.push('\n');
+    }
 
     emit_tdecl_order(src, parsed, core_tdecl_flags, scratch_order[..], out_buf);
     if uses_gs_gl && parsed.gs_globals_block.end > parsed.gs_globals_block.start {
@@ -807,6 +931,7 @@ fn assemble_shard_with_decls(
             emit_data_extern_decl(src, parsed.data_items[gi], out_buf);
         }
     }
+    emit_sorted_gl_field_externs(src, gl_fields, used_gl_fields, scratch_order, out_buf);
 
     for ci in c_order {
         if ci >= 0 && ci < used_consts.len && ci < canon.entries.len && used_consts[ci] != 0 {
@@ -867,14 +992,15 @@ fn push_emitted_shard(
     return true;
 }
 
-fn emit_split_project(
-    src:    const u8[:],
-    parsed: const ParsedC&,
-    canon:  const CanonTable&,
-    tg:     const TypeGraph&,
-    plan:   const PartitionPlan&,
-    opts:   EmitOptions,
-    out:    EmitResult&,
+fn emit_split_project_with_spec(
+    src:        const u8[:],
+    parsed:     const ParsedC&,
+    canon:      const CanonTable&,
+    spec_canon: const SpecCanonTable&,
+    tg:         const TypeGraph&,
+    plan:       const PartitionPlan&,
+    opts:       EmitOptions,
+    out:        EmitResult&,
 ) -> bool {
     // Pack caller string slices before `reset_emit_result(out)` so `opts` cannot alias `out.path_arena`.
     var opt_buf: u8[>..] = [];
@@ -920,8 +1046,8 @@ fn emit_split_project(
         guard write_file(c_path_buf[..], out_buf[..]) else { return false; }
     }
 
-    var spec_canon = SpecCanonTable { .. };
-    build_spec_canon_table(src, parsed, canon, spec_canon);
+    var gl_fields = GlobalsFieldTable { .. };
+    parse_globals_fields(src, parsed.gs_globals_block, gl_fields);
 
     // Build fast prototype & global lookup indices.
     // Proto table includes `parsed.protos` (0..P-1) AND `DECL_THUNK_FN` entries (P..P+T-1).
@@ -962,13 +1088,15 @@ fn emit_split_project(
         }
     }
 
-    var used_consts:  u8[>..] = [];
-    var used_protos:  u8[>..] = [];
-    var used_globals: u8[>..] = [];
-    var used_ext:     u8[>..] = [];
+    var used_consts:    u8[>..] = [];
+    var used_protos:    u8[>..] = [];
+    var used_globals:   u8[>..] = [];
+    var used_gl_fields: u8[>..] = [];
+    var used_ext:       u8[>..] = [];
     for _ in canon.entries.len { used_consts.push(0); }
     for _ in total_protos { used_protos.push(0); }
     for _ in parsed.data_items.len { used_globals.push(0); }
+    for _ in gl_fields.entries.len { used_gl_fields.push(0); }
     for _ in parsed.ext_items.len { used_ext.push(0); }
 
     // 2. Emit `gs_runtime.c` when standalone/shared.
@@ -1004,6 +1132,11 @@ fn emit_split_project(
         if parsed.rt_os.end > parsed.rt_os.start {
             out_buf.push('\n');
             out_buf.append(span_slice(src, parsed.rt_os));
+            out_buf.push('\n');
+        }
+        if parsed.includes.end > parsed.includes.start {
+            out_buf.push('\n');
+            out_buf.append(span_slice(src, parsed.includes));
             out_buf.push('\n');
         }
         emit_shard_path_str(opt_out_dir, opt_src_subdir, "gs_runtime.c", c_path_buf);
@@ -1105,10 +1238,15 @@ fn emit_split_project(
     out_buf.append("#include \"");
     out_buf.append(opt_hdr_rel);
     out_buf.append("\"\n");
+    if parsed.includes.end > parsed.includes.start {
+        out_buf.append(span_slice(src, parsed.includes));
+        out_buf.push('\n');
+    }
     emit_tdecl_order(src, parsed, core_tdecl_flags[..], tdecl_order[..], out_buf);
     out_buf.append("GS_TLS gs_stack *gs_stks;\nGS_TLS int64_t gs_nstks;\nGS_TLS void *gs_gl;\n");
     if parsed.gs_globals_block.end > parsed.gs_globals_block.start {
         emit_globals_block(src, parsed.gs_globals_block, false, out_buf);
+        emit_globals_accessors(src, gl_fields, out_buf);
     }
     for &d in parsed.data_items {
         if d.kind == DECL_MUT_GLOBAL || d.kind == DECL_AGG_CONST {
@@ -1141,6 +1279,7 @@ fn emit_split_project(
         for i in used_consts.len { used_consts[i] = 0; }
         for i in used_protos.len { used_protos[i] = 0; }
         for i in used_globals.len { used_globals[i] = 0; }
+        for i in used_gl_fields.len { used_gl_fields[i] = 0; }
         for i in used_ext.len { used_ext[i] = 0; }
         var uses_gs_gl = false;
         type_seeds.clear();
@@ -1156,18 +1295,18 @@ fn emit_split_project(
             }
             out_buf.clear();
             scan_and_rewrite_span(
-                src, f.span, canon, spec_canon, proto_idx, global_idx, ext_idx,
-                used_consts, used_protos, used_globals, used_ext, uses_gs_gl,
-                type_seeds, out_buf, true,
+                src, f.span, canon, spec_canon, gl_fields, proto_idx, global_idx, ext_idx,
+                used_consts, used_protos, used_globals, used_ext, used_gl_fields,
+                uses_gs_gl, true, type_seeds, out_buf, true,
             );
             emit_fn_unit_header_rewritten(out_buf[..], f, false, false, rewritten_buf);
             rewritten_buf.append("\n\n");
         }
 
         assemble_shard_with_decls(
-            src, parsed, canon, spec_canon, tg, ext_idx, core_tdecl_flags[..], c_order[..],
-            thunk_fn_indices[..], opt_hdr_rel, uses_gs_gl, used_consts[..], used_protos[..],
-            used_globals[..], used_ext, type_seeds, tdecl_order, rewritten_buf[..], out_buf,
+            src, parsed, canon, spec_canon, gl_fields, tg, ext_idx, core_tdecl_flags[..], c_order[..],
+            thunk_fn_indices[..], opt_hdr_rel, false, uses_gs_gl, used_consts[..], used_protos[..],
+            used_globals[..], used_gl_fields[..], used_ext, type_seeds, tdecl_order, rewritten_buf[..], out_buf,
         );
 
         var fname: u8[..104] = [];
@@ -1183,6 +1322,7 @@ fn emit_split_project(
     for i in used_consts.len { used_consts[i] = 0; }
     for i in used_protos.len { used_protos[i] = 0; }
     for i in used_globals.len { used_globals[i] = 0; }
+    for i in used_gl_fields.len { used_gl_fields[i] = 0; }
     for i in used_ext.len { used_ext[i] = 0; }
     var entry_uses_gl = parsed.gs_globals_block.end > parsed.gs_globals_block.start;
     type_seeds.clear();
@@ -1206,18 +1346,18 @@ fn emit_split_project(
         }
         out_buf.clear();
         scan_and_rewrite_span(
-            src, f.span, canon, spec_canon, proto_idx, global_idx, ext_idx,
-            used_consts, used_protos, used_globals, used_ext, entry_uses_gl,
-            type_seeds, out_buf, true,
+            src, f.span, canon, spec_canon, gl_fields, proto_idx, global_idx, ext_idx,
+            used_consts, used_protos, used_globals, used_ext, used_gl_fields,
+            entry_uses_gl, false, type_seeds, out_buf, true,
         );
         emit_fn_unit_header_rewritten(out_buf[..], f, true, opt_inject_exp, rewritten_buf);
         rewritten_buf.append("\n\n");
     }
 
     assemble_shard_with_decls(
-        src, parsed, canon, spec_canon, tg, ext_idx, core_tdecl_flags[..], c_order[..],
-        thunk_fn_indices[..], opt_hdr_rel, entry_uses_gl, used_consts[..], used_protos[..],
-        used_globals[..], used_ext, type_seeds, tdecl_order, rewritten_buf[..], out_buf,
+        src, parsed, canon, spec_canon, gl_fields, tg, ext_idx, core_tdecl_flags[..], c_order[..],
+        thunk_fn_indices[..], opt_hdr_rel, true, entry_uses_gl, used_consts[..], used_protos[..],
+        used_globals[..], used_gl_fields[..], used_ext, type_seeds, tdecl_order, rewritten_buf[..], out_buf,
     );
 
     emit_shard_path_str(opt_out_dir, opt_src_subdir, "gs_entry.c", c_path_buf);
@@ -1227,4 +1367,18 @@ fn emit_split_project(
 
     build_spec_families_json(src, parsed, out.spec_families_json);
     return true;
+}
+
+fn emit_split_project(
+    src:    const u8[:],
+    parsed: const ParsedC&,
+    canon:  const CanonTable&,
+    tg:     const TypeGraph&,
+    plan:   const PartitionPlan&,
+    opts:   EmitOptions,
+    out:    EmitResult&,
+) -> bool {
+    var spec_canon = SpecCanonTable { .. };
+    build_spec_canon_table(src, parsed, canon, spec_canon);
+    return emit_split_project_with_spec(src, parsed, canon, spec_canon, tg, plan, opts, out);
 }

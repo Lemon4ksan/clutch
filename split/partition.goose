@@ -10,6 +10,7 @@ import core.hash;
 import core.path;
 import core.config;
 import .scanner;
+import .spec_canon;
 
 const SHARD_CODE:    i32 = 1;
 const SHARD_DATA:    i32 = 2;
@@ -210,9 +211,46 @@ fn append_2digit(out: u8[..96]&, v: i64) {
     }
 }
 
-fn build_partition_plan(
+fn merge_prev_layout_entries(
+    prev:       const LayoutEntry[:],
+    prev_arena: const PathOverflowArena&,
+    out:        PartitionPlan&,
+) {
+    for &pe in prev {
+        let p_ns = path_ref_view(pe.ns, prev_arena);
+        var found: i64 = -1;
+        for i in out.layout.len {
+            if path_ref_view(out.layout[i].ns, out.ns_arena) == p_ns {
+                found = i;
+                break;
+            }
+        }
+        if found >= 0 && found < out.layout.len {
+            if pe.buckets > out.layout[found].buckets {
+                out.layout[found].buckets = pe.buckets;
+            }
+        } else {
+            var le = LayoutEntry { buckets: pe.buckets, .. };
+            if path_ref_set(le.ns, out.ns_arena, p_ns) {
+                out.layout.push(le);
+            }
+        }
+    }
+}
+
+fn bucket_hash_name(src: const u8[:], spec_canon: const SpecCanonTable&, orig_sp: Span) -> const u8[:] {
+    let orig = span_slice(src, orig_sp);
+    let sci = lookup_spec_canon(spec_canon, src, orig);
+    if sci >= 0 {
+        return spec_canon_name(spec_canon, sci);
+    }
+    return orig;
+}
+
+fn build_partition_plan_canon(
     src:              const u8[:],
     parsed:           const ParsedC&,
+    spec_canon:       const SpecCanonTable&,
     cfg:              const ClutchConfig&,
     profile_name:     const u8[:],
     prev_layout_json: const u8[:],
@@ -220,7 +258,11 @@ fn build_partition_plan(
 ) {
     reset_partition_plan(out);
 
-    let max_shard_bytes = (if cfg.max_shard_mb > 0 { cfg.max_shard_mb } else { 4 }) * 1024 * 1024;
+    let max_shard_bytes = if cfg.max_shard_kb > 0 {
+        cfg.max_shard_kb * 1024
+    } else {
+        (if cfg.max_shard_mb > 0 { cfg.max_shard_mb } else { 4 }) * 1024 * 1024
+    };
     let coalesce_bytes = (if cfg.coalesce_kb >= 0 { cfg.coalesce_kb } else { 64 }) * 1024;
 
     var prev_arena = PathOverflowArena { .. };
@@ -372,7 +414,7 @@ fn build_partition_plan(
             let k = groups[gi].buckets;
             var b: i64 = 0;
             if k > 1 {
-                b = (fnv1a_64(span_slice(src, parsed.fns[i].name)) & ((k - 1) as u64)) as i64;
+                b = (fnv1a_64(bucket_hash_name(src, spec_canon, parsed.fns[i].name)) & ((k - 1) as u64)) as i64;
             }
             target = shard_map_base[gi] + b;
         }
@@ -415,6 +457,19 @@ fn build_partition_plan(
         }
     }
     while out.shards.len > w { out.shards.pop(); }
+    merge_prev_layout_entries(prev[..], prev_arena, out);
+}
+
+fn build_partition_plan(
+    src:              const u8[:],
+    parsed:           const ParsedC&,
+    cfg:              const ClutchConfig&,
+    profile_name:     const u8[:],
+    prev_layout_json: const u8[:],
+    out:              PartitionPlan&,
+) {
+    var empty_sc = SpecCanonTable { .. };
+    build_partition_plan_canon(src, parsed, empty_sc, cfg, profile_name, prev_layout_json, out);
 }
 
 fn serialize_layout_json(plan: const PartitionPlan&, out: u8[>..]&) {

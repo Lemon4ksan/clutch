@@ -490,11 +490,37 @@ fn apply_session_overrides(
     }
 }
 
+fn resolve_shared_layout_path(cache_root: const u8[:], c_in_path: const u8[:], out: u8[>..]&) {
+    out.clear();
+    if cache_root.len > 0 {
+        var layout_dir: u8[>..] = [];
+        layout_dir.append(cache_root);
+        layout_dir.append("/layout");
+        if clutch_sys::mkdir_p(layout_dir[..]) {
+            var cwd_abs: u8[>..] = [];
+            if !clutch_sys::abs_path(".", cwd_abs) { cwd_abs.append("."); }
+            var norm_cwd: u8[>..] = [];
+            clutch::normalize_slashes(cwd_abs[..], norm_cwd);
+            var h16: u8[..16] = [];
+            clutch::sha256_hex16(norm_cwd[..], h16);
+            out.append(layout_dir[..]);
+            out.push('/');
+            out.append(h16[..]);
+            out.append(".json");
+            return;
+        }
+    }
+    dir_of_path(c_in_path, out);
+    if out.len == 0 { out.append("."); }
+    out.append("/.clutch-layout.json");
+}
+
 // Returns 0 on success, 1 on fatal error, 2 to fall back to passthrough.
 fn intercept_split_stage(
     c_in_path:      const u8[:],
     shard_work_dir: const u8[:],
     common_rt_out:  const u8[:],
+    cache_root:     const u8[:],
     cfg:            const clutch::ClutchConfig&,
     active_profile: const u8[:],
     emit_res:       clutch::EmitResult&,
@@ -517,20 +543,22 @@ fn intercept_split_stage(
 
     var canon = clutch::CanonTable { .. };
     clutch::build_canon_table(src[..], parsed_c, canon);
+    var spec_canon = clutch::SpecCanonTable { .. };
+    clutch::build_spec_canon_table(src[..], parsed_c, canon, spec_canon);
     var tg = clutch::TypeGraph { .. };
     clutch::build_type_graph(src[..], parsed_c, tg);
 
     var layout_path: u8[>..] = [];
-    dir_of_path(c_in_path, layout_path);
-    if layout_path.len == 0 { layout_path.append("."); }
-    layout_path.append("/.clutch-layout.json");
+    resolve_shared_layout_path(cache_root, c_in_path, layout_path);
     var layout_buf: u8[>..] = [];
     if file_exists(layout_path[..]) {
         let _ = read_file(layout_path[..], layout_buf);
     }
 
     var plan = clutch::PartitionPlan { .. };
-    clutch::build_partition_plan(src[..], parsed_c, cfg, active_profile, layout_buf[..], plan);
+    clutch::build_partition_plan_canon(
+        src[..], parsed_c, spec_canon, cfg, active_profile, layout_buf[..], plan,
+    );
     layout_buf.clear();
     clutch::serialize_layout_json(plan, layout_buf);
     let _ = write_file_atomic(layout_path[..], layout_buf[..]);
@@ -544,7 +572,9 @@ fn intercept_split_stage(
         inject_shared_exports: false,
         ..
     };
-    if !clutch::emit_split_project(src[..], parsed_c, canon, tg, plan, emit_opts, emit_res) {
+    if !clutch::emit_split_project_with_spec(
+        src[..], parsed_c, canon, spec_canon, tg, plan, emit_opts, emit_res,
+    ) {
         write_stderr("clutch: failed to emit split C shards\n");
         return 1;
     }
@@ -671,6 +701,7 @@ fn run_intercept(argv0: const u8[:], cc_args: const u8[:][:]) -> i32 {
     var split_ms:      i64 = 0;
     let split_rc = intercept_split_stage(
         c_in_path, shard_work_dir, common_rt_out,
+        clutch::path_ref_view(cache_ref, path_arena),
         cfg, active_profile[..], emit_res, total_c_bytes, split_ms,
     );
     if split_rc == 2 {

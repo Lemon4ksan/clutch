@@ -863,10 +863,12 @@ fn bloat_split_c(
     let t0 = clock_ns();
     var canon = clutch::CanonTable { .. };
     clutch::build_canon_table(src[..], parsed, canon);
+    var spec_canon = clutch::SpecCanonTable { .. };
+    clutch::build_spec_canon_table(src[..], parsed, canon, spec_canon);
     var tg = clutch::TypeGraph { .. };
     clutch::build_type_graph(src[..], parsed, tg);
     var plan = clutch::PartitionPlan { .. };
-    clutch::build_partition_plan(src[..], parsed, cfg, "", "", plan);
+    clutch::build_partition_plan_canon(src[..], parsed, spec_canon, cfg, "", "", plan);
 
     let opts = clutch::EmitOptions {
         out_dir:             work_dir,
@@ -876,7 +878,7 @@ fn bloat_split_c(
         emit_files:          true,
         ..
     };
-    if !clutch::emit_split_project(src[..], parsed, canon, tg, plan, opts, emit_res) {
+    if !clutch::emit_split_project_with_spec(src[..], parsed, canon, spec_canon, tg, plan, opts, emit_res) {
         return false;
     }
     total_c = src.len;
