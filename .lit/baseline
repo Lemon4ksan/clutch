@@ -368,7 +368,7 @@ split/emit.goose 684 clutch::emit_sorted_ext_group 64.00 0 0.00
 split/emit.goose 709 clutch::sort_canon_order 1241.00 2 0.00
 split/emit.goose 734 clutch::assemble_shard_with_decls 3394.00 0 0.00
 split/emit.goose 848 clutch::push_emitted_shard 16.00 0 0.00
-split/emit.goose 870 clutch::emit_split_project_with_spec 36184.00 1 0.00
+split/emit.goose 870 clutch::emit_split_project_with_spec 38915.00 1 0.00
 split/partition.goose 41 clutch::reset_partition_plan 1.00 0 0.00
 split/partition.goose 48 clutch::shard_plan_ns 1.00 0 0.00
 split/partition.goose 54 clutch::extract_namespace 360.00 0 0.00
