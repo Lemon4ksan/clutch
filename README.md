@@ -29,6 +29,7 @@ Use directly with zero configuration (`clutch.toml` is optional):
 
 ```bash
 clutch build -O2 cli/main.goose
+clutch build --frontend goosew --c-units 8 -O0 cli/main.goose
 clutch run -O0 cli/main.goose -- --help
 GOOSE_CC=clutch goose-lit tests/lit
 ```
@@ -63,6 +64,7 @@ Windows 10 (12-thread Ryzen 5 5500U, 15.3 GB RAM), `--cc mingw-clang`:
 [build]
 max_shard_mb = 4
 coalesce_kb = 64
+c_units = 0         # 0 = auto (for --frontend goosew)
 jobs = 0            # 0 = auto
 lto = "none"        # "none" or "thin"
 cache_max_gb = 4
@@ -70,13 +72,16 @@ cache_max_days = 14
 
 [toolchain]
 cc = "auto"         # auto, mingw-clang, clang, gcc, clang-cl, msvc
+frontend = "goose"  # goose, goosew, auto, or path
 
 [profile.dev]
 "*" = { opt = "O2" }
 "anser*" = { opt = "O0", debug = true }
 ```
 
-Overrides: `CLUTCH_REAL_CC`, `CLUTCH_PROFILE`, `CLUTCH_OPT`, `CLUTCH_JOBS`, `CLUTCH_LTO`, `CLUTCH_CACHE_DIR`, `CLUTCH_CACHE_MAX_GB`, `CLUTCH_CACHE_MAX_DAYS`. Optimization precedence: `--c-opt` > `CLUTCH_OPT` > explicit `-O*`/`/O*` > `goose` `-O2` default.
+Overrides: `CLUTCH_REAL_CC`, `CLUTCH_FRONTEND`, `CLUTCH_C_UNITS`, `CLUTCH_PROFILE`, `CLUTCH_OPT`, `CLUTCH_JOBS`, `CLUTCH_LTO`, `CLUTCH_CACHE_DIR`, `CLUTCH_CACHE_MAX_GB`, `CLUTCH_CACHE_MAX_DAYS`. Optimization precedence: `--c-opt` > `CLUTCH_OPT` > explicit `-O*`/`/O*` > `goose` `-O2` default.
+
+Library consumers importing `clutch` from a root `.goose` file also declare `goose_core` (`github.com/Lemon4ksan/goose-core@v0.1.0`) and `toml` (`github.com/Lemon4ksan/goose-toml@v0.1.0`).
 
 </details>
 

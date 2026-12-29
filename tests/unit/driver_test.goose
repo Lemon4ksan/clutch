@@ -7,7 +7,10 @@
 // RUN: %t.exe
 import std;
 import os;
-import cli from "../..";
+import goose_core from "github.com/Lemon4ksan/goose-core@v0.1.0";
+import toml from "github.com/Lemon4ksan/goose-toml@v0.1.0";
+import cli from "github.com/Lemon4ksan/goose-cli@v0.1.0";
+import clutch_cli from "../..";
 
 fn test_parse_cc_and_msvc_argv() {
     var cc_args: (const u8[:])[>..] = [];
@@ -294,6 +297,103 @@ fn test_cache_rejects_and_heals_corrupt_entries() {
     let _ = clutch_sys::remove_tree(root[..]);
 }
 
+fn test_orig_c_dir_include_and_cache_sharing() {
+    // 1. Unit check: orig_c_dir is added as -I (/I) in argv_nul, NOT in flags_sig.
+    var tc = clutch_cli::ResolvedToolchain { style: clutch_cli::STYLE_CC, .. };
+    let _ = clutch::path_ref_set(tc.cc_path, tc.path_arena, "gcc");
+    var cfg = clutch::ClutchConfig { .. };
+    var pa = clutch_cli::ParsedCCArgs { .. };
+    var shard = clutch::EmittedShard { .. };
+    var argv1: u8[>..] = [];
+    var sig1:  u8[>..] = [];
+    var argv2: u8[>..] = [];
+    var sig2:  u8[>..] = [];
+
+    clutch_cli::build_shard_compile_argv_and_sig(
+        tc, cfg, pa, shard, "s1.c", "/tmp/gh/build/prog/hash1/clutch_shards_1",
+        "/tmp/gh/build/prog/hash1", "s1.o", "O0", false, "", false, argv1, sig1,
+    );
+    clutch_cli::build_shard_compile_argv_and_sig(
+        tc, cfg, pa, shard, "s1.c", "/tmp/gh/build/prog/hash2/clutch_shards_2",
+        "/tmp/gh/build/prog/hash2", "s1.o", "O0", false, "", false, argv2, sig2,
+    );
+    assert(clutch::index_of(argv1[..], "-I/tmp/gh/build/prog/hash1") >= 0);
+    assert(clutch::index_of(argv2[..], "-I/tmp/gh/build/prog/hash2") >= 0);
+    assert(clutch::index_of(sig1[..], "hash1") < 0);
+    assert(clutch::index_of(sig2[..], "hash2") < 0);
+    assert(sig1[..] == sig2[..]);
+
+    // 2. MSVC style uses /I without polluting flags_sig.
+    tc.style = clutch_cli::STYLE_MSVC;
+    clutch_cli::build_shard_compile_argv_and_sig(
+        tc, cfg, pa, shard, "s1.c", "C:/gh/build/prog/h1/shards",
+        "C:/gh/build/prog/h1", "s1.obj", "O0", false, "", false, argv1, sig1,
+    );
+    assert(clutch::index_of(argv1[..], "/IC:/gh/build/prog/h1") >= 0);
+    assert(clutch::index_of(sig1[..], "h1") < 0);
+
+    // 3. End-to-end compile across two distinct hash dirs with `#include "../../../pkg/demo/cpu.h"`.
+    let root = "build/ut_rel_inc";
+    if is_dir(root) { let _ = clutch_sys::remove_tree(root); }
+    assert(clutch_sys::mkdir_p("build/ut_rel_inc/pkg/demo"));
+    assert(clutch_sys::mkdir_p("build/ut_rel_inc/build/prog/hash1/clutch_shards_1"));
+    assert(clutch_sys::mkdir_p("build/ut_rel_inc/build/prog/hash2/clutch_shards_2"));
+    assert(write_file("build/ut_rel_inc/pkg/demo/cpu.h", "#define DEMO_CPU_VAL 77\n"));
+
+    let shard_body = "#include \"clutch_common_rt.h\"\n#include \"../../../pkg/demo/cpu.h\"\nint demo_cpu_val(void) { return DEMO_CPU_VAL; }\n";
+    let hdr_body = "int demo_cpu_val(void);\n";
+    assert(write_file("build/ut_rel_inc/build/prog/hash1/clutch_shards_1/clutch_common_rt.h", hdr_body));
+    assert(write_file("build/ut_rel_inc/build/prog/hash1/clutch_shards_1/s0.c", shard_body));
+    assert(write_file("build/ut_rel_inc/build/prog/hash2/clutch_shards_2/clutch_common_rt.h", hdr_body));
+    assert(write_file("build/ut_rel_inc/build/prog/hash2/clutch_shards_2/s0.c", shard_body));
+
+    var real_tc = clutch_cli::ResolvedToolchain { .. };
+    var tc_err: u8[>..] = [];
+    if clutch_cli::resolve_toolchain("gcc", "build/ut_rel_inc", "", real_tc, tc_err) {
+        var em1 = clutch::EmitResult { .. };
+        var em2 = clutch::EmitResult { .. };
+        let _ = clutch::path_ref_set(em1.common_rt_path, em1.path_arena, "build/ut_rel_inc/build/prog/hash1/clutch_shards_1/clutch_common_rt.h");
+        clutch::set_bounded(em1.common_rt_sha256, "rtsha");
+        var s1 = clutch::EmittedShard { kind: clutch::SHARD_CODE, c_bytes: shard_body.len, .. };
+        clutch::set_bounded(s1.name, "s0");
+        clutch::set_bounded(s1.content_sha256, "s0sha");
+        let _ = clutch::path_ref_set(s1.ns, em1.path_arena, "demo");
+        let _ = clutch::path_ref_set(s1.c_path, em1.path_arena, "build/ut_rel_inc/build/prog/hash1/clutch_shards_1/s0.c");
+        em1.shards.push(s1);
+
+        let _ = clutch::path_ref_set(em2.common_rt_path, em2.path_arena, "build/ut_rel_inc/build/prog/hash2/clutch_shards_2/clutch_common_rt.h");
+        clutch::set_bounded(em2.common_rt_sha256, "rtsha");
+        var s2 = clutch::EmittedShard { kind: clutch::SHARD_CODE, c_bytes: shard_body.len, .. };
+        clutch::set_bounded(s2.name, "s0");
+        clutch::set_bounded(s2.content_sha256, "s0sha");
+        let _ = clutch::path_ref_set(s2.ns, em2.path_arena, "demo");
+        let _ = clutch::path_ref_set(s2.c_path, em2.path_arena, "build/ut_rel_inc/build/prog/hash2/clutch_shards_2/s0.c");
+        em2.shards.push(s2);
+
+        let a1: (const u8[:])[1] = ["build/ut_rel_inc/build/prog/hash1/prog.c"];
+        let a2: (const u8[:])[1] = ["build/ut_rel_inc/build/prog/hash2/prog.c"];
+        var pa1 = clutch_cli::ParsedCCArgs { .. };
+        clutch_cli::parse_cc_argv(a1[..], clutch_cli::STYLE_CC, pa1);
+        var pa2 = clutch_cli::ParsedCCArgs { .. };
+        clutch_cli::parse_cc_argv(a2[..], clutch_cli::STYLE_CC, pa2);
+
+        var r1 = clutch_cli::CompileRunResult { .. };
+        var r2 = clutch_cli::CompileRunResult { .. };
+        var err_buf: u8[>..] = [];
+        assert(clutch_cli::compile_shards_parallel(
+            em1, real_tc, cfg, pa1, "", "build/ut_rel_inc/cache",
+            "build/ut_rel_inc/build/prog/hash1/clutch_shards_1", r1, err_buf,
+        ));
+        assert(r1.misses == 1 && r1.hits == 0);
+        assert(clutch_cli::compile_shards_parallel(
+            em2, real_tc, cfg, pa2, "", "build/ut_rel_inc/cache",
+            "build/ut_rel_inc/build/prog/hash2/clutch_shards_2", r2, err_buf,
+        ));
+        assert(r2.misses == 0 && r2.hits == 1);
+    }
+    let _ = clutch_sys::remove_tree(root);
+}
+
 fn main() {
     test_parse_cc_and_msvc_argv();
     test_rsp_quoting_windows_paths_with_spaces();
@@ -301,5 +401,6 @@ fn main() {
     test_cache_rejects_and_heals_corrupt_entries();
     test_toolchain_skips_self_and_distinct_abi_shims();
     test_build_sidecar_parser_and_auto_prune();
+    test_orig_c_dir_include_and_cache_sharing();
     print("driver_test: ok\n");
 }

@@ -6,6 +6,8 @@
 // RUN: goose build -o %t.exe %s
 // RUN: %t.exe
 import std;
+import goose_core from "github.com/Lemon4ksan/goose-core@v0.1.0";
+import toml from "github.com/Lemon4ksan/goose-toml@v0.1.0";
 import clutch from "../..";
 
 fn test_extract_namespace_injective() {

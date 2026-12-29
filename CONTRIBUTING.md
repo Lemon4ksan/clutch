@@ -12,8 +12,8 @@ C11 OS shims. Contributions must follow five rules:
    `goose v2026.5+` and the C compiler (`mingw-clang`, `clang`, `gcc`,
    `clang-cl`, `msvc`).
 2. Keep the pure Goose library facade ([`clutch.goose`](clutch.goose), `core/*`,
-   `split/*`) isolated from OS and CLI FFI bindings ([`cli.goose`](cli.goose),
-   [`cli.build`](cli.build), `sys/*`, `shim/*`, `driver/*`, `cmd/*`).
+   `split/*`) isolated from OS and CLI FFI bindings ([`clutch_cli.goose`](clutch_cli.goose),
+   [`clutch_cli.build`](clutch_cli.build), `sys/*`, `shim/*`, `driver/*`, `cmd/*`).
 3. Never silently truncate file paths. Use `PathRef` and `PathOverflowArena` in
    Goose structs and stack-with-heap-fallback buffers (`clutch_cstr`,
    `clutch_wstr`) in C11 shims.
@@ -134,7 +134,7 @@ just test "*bloat*"
 
 ### C11 shims and extern declarations
 
-C11 shims live in `shim/` and are registered in [`cli.build`](cli.build) across
+C11 shims live in `shim/` and are registered in [`clutch_cli.build`](clutch_cli.build) across
 Windows, Linux, and macOS. Any edit to `shim/common.h`, `shim/proc.c`, or
 `shim/fs.c` must pass `just shim-check` and `just clang-fmt-check` with zero
 warnings or diffs.

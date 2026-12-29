@@ -35,8 +35,12 @@ combine-as-imports = true
 quote-style = "double"
 indent-style = "space"
 
+[tool.goose-dev]
+holder = "Lemon4ksan"
+spdx = "Apache-2.0"
+year = 2026
+
 [tool.basedpyright]
-include = ["tools"]
 exclude = ["bin", "build", ".git", ".venv", ".lit", ".superpowers", ".worktrees"]
 pythonVersion = "3.12"
 typeCheckingMode = "standard"

@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
-// Internal CLI facade for clutch (attaches `cli.build` C11 shims and dispatches CLI / --cc modes).
+// Internal CLI facade for clutch (attaches `clutch_cli.build` C11 shims and dispatches CLI / --cc modes).
 namespace clutch_cli;
 
 import std;
 import os;
+import goose_core from "github.com/Lemon4ksan/goose-core@v0.1.0";
+import toml from "github.com/Lemon4ksan/goose-toml@v0.1.0";
+import cli from "github.com/Lemon4ksan/goose-cli@v0.1.0";
 import core.bytes;
 import core.path;
 import core.hash;
@@ -22,6 +25,7 @@ import driver.toolchain;
 import driver.cache;
 import driver.pool;
 import driver.linker;
+import driver.goosew_driver;
 import cmd.cache_cmd;
 import cmd.dll_cmd;
 import cmd.build_cmd;

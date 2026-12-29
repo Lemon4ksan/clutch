@@ -5,7 +5,10 @@
 // RUN: %t.exe
 import std;
 import os;
-import cli from "../..";
+import goose_core from "github.com/Lemon4ksan/goose-core@v0.1.0";
+import toml from "github.com/Lemon4ksan/goose-toml@v0.1.0";
+import cli from "github.com/Lemon4ksan/goose-cli@v0.1.0";
+import clutch_cli from "../..";
 
 fn push_arg(argv_nul: u8[>..]&, s: const u8[:]) {
     argv_nul.append(s);

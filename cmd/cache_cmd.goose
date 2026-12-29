@@ -6,6 +6,7 @@ namespace clutch_cli;
 
 import std;
 import os;
+import cli from "github.com/Lemon4ksan/goose-cli@v0.1.0";
 import core.bytes;
 import core.config;
 import core.path;
@@ -24,19 +25,75 @@ fn format_size_mb(bytes: i64, out: u8[>..]&) {
 }
 
 fn print_cache_help() {
-    write_stdout("Usage:\n  clutch cache <status|prune [--max-gb N] [--max-days D]|clear>\n\nInspect, prune, or clear clutch's shard object and DLL caches.\n\nSubcommands:\n  status       Show cache directory and disk usage (default)\n  prune        Evict old entries (--max-gb N, --max-days D)\n  clear        Remove all cached objects and DLL artifacts\n  -h, --help   Show this help message\n");
+    let cmds: cli::CommandSpec[3] = [
+        cli::CommandSpec { name: "status", summary: "Show cache directory and disk usage (default)" },
+        cli::CommandSpec { name: "prune", summary: "Evict old entries (--max-gb N, --max-days D)" },
+        cli::CommandSpec { name: "clear", summary: "Remove all cached objects and DLL artifacts" },
+    ];
+    let opts: cli::OptionSpec[1] = [
+        cli::OptionSpec { short: 'h', long: "help", summary: "Show this help message", .. },
+    ];
+    var out: u8[>..] = [];
+    let _ = cli::format_usage(
+        "clutch cache",
+        "<status|prune [--max-gb N] [--max-days D]|clear>",
+        "Inspect, prune, or clear clutch's shard object and DLL caches.",
+        cmds[..],
+        opts[..],
+        out,
+    );
+    write_stdout(out[..]);
 }
 
 fn print_doctor_help() {
-    write_stdout("Usage:\n  clutch doctor\n\nInspect GOOSE_HOME, clutch.toml, Goose CLI, C toolchain, shims, CPUs, and RAM.\n\nOptions:\n  -h, --help   Show this help message\n");
+    let empty_cmds: cli::CommandSpec[0] = [];
+    let opts: cli::OptionSpec[1] = [
+        cli::OptionSpec { short: 'h', long: "help", summary: "Show this help message", .. },
+    ];
+    var out: u8[>..] = [];
+    let _ = cli::format_usage(
+        "clutch doctor",
+        "",
+        "Inspect GOOSE_HOME, clutch.toml, Goose CLI, goosew, C toolchain, shims, CPUs, and RAM.",
+        empty_cmds[..],
+        opts[..],
+        out,
+    );
+    write_stdout(out[..]);
 }
 
 fn cache_has_help(args: const u8[:][:]) -> bool {
-    for i in args.len {
-        if args[i] == "--" { return false; }
-        if args[i] == "--help" || args[i] == "-h" { return true; }
+    var sc = cli::new_scanner(0);
+    loop {
+        let tok = cli::next(sc, args);
+        if tok.kind == cli::TokenKind.End { return false; }
+        if sc.after_double_dash { return false; }
+        if cli::match_flag(tok, "help", 'h') { return true; }
     }
-    return false;
+}
+
+fn try_apply_prune_flag(
+    sc:       cli::Scanner&,
+    args:     const u8[:][:],
+    tok:      const cli::Token&,
+    max_gb:   i64&,
+    max_days: i64&,
+) {
+    let is_gb = cli::match_flag(tok, "max-gb");
+    let is_days = cli::match_flag(tok, "max-days");
+    if !is_gb && !is_days { return; }
+    let v, err = cli::take_i64_range(sc, args, 0, 1000000);
+    guard err == cli::Error.Ok else { return; }
+    if is_gb { max_gb = v; } else { max_days = v; }
+}
+
+fn parse_prune_opts(args: const u8[:][:], max_gb: i64&, max_days: i64&) {
+    var sc = cli::new_scanner(1);
+    loop {
+        let tok = cli::next(sc, args);
+        if tok.kind == cli::TokenKind.End { break; }
+        try_apply_prune_flag(sc, args, tok, max_gb, max_days);
+    }
 }
 
 fn cmd_cache(args: const u8[:][:]) -> i32 {
@@ -79,23 +136,7 @@ fn cmd_cache(args: const u8[:][:]) -> i32 {
     if sub == "prune" {
         var max_gb:   i64 = cfg.cache_max_gb;
         var max_days: i64 = cfg.cache_max_days;
-        let argc = args.len;
-        var i: i64 = 1;
-        while i < argc {
-            if args[i] == "--max-gb" && i + 1 < args.len {
-                let v, ok = clutch::parse_i64(args[i + 1]);
-                if ok && v >= 0 { max_gb = v; }
-                i += 2;
-                continue;
-            }
-            if args[i] == "--max-days" && i + 1 < args.len {
-                let v, ok = clutch::parse_i64(args[i + 1]);
-                if ok && v >= 0 { max_days = v; }
-                i += 2;
-                continue;
-            }
-            i++;
-        }
+        parse_prune_opts(args, max_gb, max_days);
         var removed: i64 = 0;
         var freed:   i64 = 0;
         cache_prune(cache_root[..], max_gb * 1024 * 1024 * 1024, max_days * 86400, removed, freed);
@@ -139,6 +180,32 @@ fn append_doctor_goose_version(msg: u8[>..]&) -> i32 {
     return g_rc;
 }
 
+fn append_doctor_goosew(
+    cfg:           const clutch::ClutchConfig&,
+    goose_home:    const u8[:],
+    self_exe_path: const u8[:],
+    msg:           u8[>..]&,
+) {
+    var shims_dir: u8[>..] = [];
+    shims_dir.append(goose_home);
+    shims_dir.append("/clutch/shims");
+    msg.append("  frontend:    ");
+    let fe = clutch::cfg_frontend(cfg);
+    msg.append(if fe.len > 0 { fe } else { "goose" });
+    msg.append("\n  goosew:      ");
+    var gw_path: u8[>..] = [];
+    if resolve_goosew_binary(fe, goose_home, shims_dir[..], self_exe_path, gw_path) {
+        var gw_ver: u8[>..] = [];
+        probe_goosew_version_line(gw_path[..], gw_ver);
+        msg.append(gw_path[..]);
+        msg.append(" (");
+        msg.append(gw_ver[..]);
+        msg.append(")\n");
+    } else {
+        msg.append("not found (optional)\n");
+    }
+}
+
 fn cmd_doctor(args: const u8[:][:]) -> i32 {
     if cache_has_help(args) {
         print_doctor_help();
@@ -162,6 +229,7 @@ fn cmd_doctor(args: const u8[:][:]) -> i32 {
     msg.append(if found_cfg { "loaded\n" } else { "none (defaults)\n" });
 
     let g_rc = append_doctor_goose_version(msg);
+    append_doctor_goosew(cfg, goose_home[..], self_p[..], msg);
 
     var tc = ResolvedToolchain { .. };
     var err: u8[>..] = [];
