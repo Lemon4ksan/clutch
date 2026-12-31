@@ -1,10 +1,10 @@
 # goose-sloc baseline v1 bce_measured=1
-TOTAL 30 13201 10402 109372 268 73 6
+TOTAL 30 13212 10410 109493 269 73 6
 DIR . 3 129 109 793 10 0
 DIR cmd 7 4501 3540 36975 27 0
 DIR core 5 1419 1164 12194 25 1
 DIR driver 6 2723 2143 23157 53 0
-DIR split 7 4224 3300 34417 137 0
+DIR split 7 4235 3308 34538 138 0
 DIR sys 2 205 146 1836 16 5
 FILE bin.goose 17 14 99 3 82 1 0
 FILE clutch.goose 16 16 76 3 100 0 0
@@ -28,10 +28,10 @@ FILE driver/linker.goose 232 177 1739 10 76 0 0
 FILE driver/pool.goose 498 390 4023 14 78 0 0
 FILE driver/toolchain.goose 719 566 6281 10 79 0 0
 FILE split/canon.goose 318 281 2818 12 88 2 0
-FILE split/emit.goose 1304 969 10965 37 74 7 0
+FILE split/emit.goose 1312 975 11042 38 74 7 0
 FILE split/globals_canon.goose 181 160 1491 4 88 0 0
 FILE split/partition.goose 434 334 3536 18 77 0 0
-FILE split/scanner.goose 1284 993 9578 31 77 0 0
+FILE split/scanner.goose 1287 995 9622 31 77 0 0
 FILE split/spec_canon.goose 236 188 2087 18 80 10 0
 FILE split/type_closure.goose 467 375 3942 17 80 0 0
 FILE sys/fs.goose 97 68 900 6 70 0 2

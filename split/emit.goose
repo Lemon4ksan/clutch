@@ -122,7 +122,26 @@ fn is_core_rt_tdecl_name(name: const u8[:]) -> bool {
     return name == "gs_rhdr" || name == "gs_rref" || name == "sl_u8";
 }
 
-// Rewrites `#define GS_DEBUG ...` out and rewrites `static GS_TLS gs_stks/gs_nstks/gs_gl;` to `extern GS_TLS`.
+// Rewrites `static GS_TLS` and Goose v2026.8 `GS_PROGRAM_SHARED GS_TLS` runtime vars to `extern GS_TLS`.
+fn try_rewrite_rt_tls_decl(t: const u8[:], out: u8[>..]&) -> bool {
+    var rest = t;
+    if starts_with(rest, "static GS_TLS ") {
+        rest = rest[14..];
+    } else if starts_with(rest, "GS_PROGRAM_SHARED GS_TLS ") {
+        rest = rest[25..];
+    } else {
+        return false;
+    }
+    if rest == "gs_stack *gs_stks;" || rest == "int64_t gs_nstks;" || rest == "void *gs_gl;" {
+        out.append("extern GS_TLS ");
+        out.append(rest);
+        out.push('\n');
+        return true;
+    }
+    return false;
+}
+
+// Rewrites `#define GS_DEBUG ...` out and rewrites `static`/`GS_PROGRAM_SHARED` TLS vars to `extern GS_TLS`.
 fn emit_rewritten_preamble(src: const u8[:], preamble_sp: Span, is_standalone: bool, out: u8[>..]&) {
     let text = span_slice(src, preamble_sp);
     var injected_sep = !is_standalone;
@@ -153,16 +172,7 @@ fn emit_rewritten_preamble(src: const u8[:], preamble_sp: Span, is_standalone: b
             out.append("#define GS_SEPARATE_RUNTIME 1\n");
             injected_sep = true;
         }
-        if t == "static GS_TLS gs_stack *gs_stks;" {
-            out.append("extern GS_TLS gs_stack *gs_stks;\n");
-            continue;
-        }
-        if t == "static GS_TLS int64_t gs_nstks;" {
-            out.append("extern GS_TLS int64_t gs_nstks;\n");
-            continue;
-        }
-        if t == "static GS_TLS void *gs_gl;" {
-            out.append("extern GS_TLS void *gs_gl;\n");
+        if try_rewrite_rt_tls_decl(t, out) {
             continue;
         }
         out.append(line);
