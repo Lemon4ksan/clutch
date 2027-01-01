@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.4](https://github.com/Lemon4ksan/clutch/compare/v0.2.3...v0.2.4) (2027-01-01)
+
+
+### Bug Fixes
+
+* **split:** guard TLS declaration prefix slices for zero-BCE ([6e03f3f](https://github.com/Lemon4ksan/clutch/commit/6e03f3f2a4f35a5113441837a9e02d076e3f3b81))
+
 ## [0.2.3](https://github.com/Lemon4ksan/clutch/compare/v0.2.2...v0.2.3) (2027-01-01)
 
 

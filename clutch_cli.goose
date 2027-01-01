@@ -33,7 +33,7 @@ import cmd.bloat_cmd;
 import cmd.export_cmd;
 import cmd.init_cmd;
 
-const CLUTCH_VERSION: const u8[:] = "clutch 0.2.3"; // x-release-please-version
+const CLUTCH_VERSION: const u8[:] = "clutch 0.2.4"; // x-release-please-version
 
 fn print_usage() {
     write_stdout(CLUTCH_VERSION);
