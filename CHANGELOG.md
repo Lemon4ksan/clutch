@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.3](https://github.com/Lemon4ksan/clutch/compare/v0.2.2...v0.2.3) (2027-01-01)
+
+
+### Bug Fixes
+
+* **split:** rewrite `GS_PROGRAM_SHARED GS_TLS` runtime variables to extern declarations for Goose v2026.8 output
+
 ## [0.2.2](https://github.com/Lemon4ksan/clutch/compare/v0.2.1...v0.2.2) (2026-12-29)
 
 

@@ -122,7 +122,8 @@ fn is_core_rt_tdecl_name(name: const u8[:]) -> bool {
     return name == "gs_rhdr" || name == "gs_rref" || name == "sl_u8";
 }
 
-// Rewrites `#define GS_DEBUG ...` out and rewrites `static GS_TLS gs_stks/gs_nstks/gs_gl;` to `extern GS_TLS`.
+// Rewrites `#define GS_DEBUG ...` out and rewrites runtime TLS variable declarations
+// (`static GS_TLS ...` or `GS_PROGRAM_SHARED GS_TLS ...`) to `extern GS_TLS`.
 fn emit_rewritten_preamble(src: const u8[:], preamble_sp: Span, is_standalone: bool, out: u8[>..]&) {
     let text = span_slice(src, preamble_sp);
     var injected_sep = !is_standalone;
@@ -153,15 +154,15 @@ fn emit_rewritten_preamble(src: const u8[:], preamble_sp: Span, is_standalone: b
             out.append("#define GS_SEPARATE_RUNTIME 1\n");
             injected_sep = true;
         }
-        if t == "static GS_TLS gs_stack *gs_stks;" {
+        if t == "static GS_TLS gs_stack *gs_stks;" || t == "GS_PROGRAM_SHARED GS_TLS gs_stack *gs_stks;" {
             out.append("extern GS_TLS gs_stack *gs_stks;\n");
             continue;
         }
-        if t == "static GS_TLS int64_t gs_nstks;" {
+        if t == "static GS_TLS int64_t gs_nstks;" || t == "GS_PROGRAM_SHARED GS_TLS int64_t gs_nstks;" {
             out.append("extern GS_TLS int64_t gs_nstks;\n");
             continue;
         }
-        if t == "static GS_TLS void *gs_gl;" {
+        if t == "static GS_TLS void *gs_gl;" || t == "GS_PROGRAM_SHARED GS_TLS void *gs_gl;" {
             out.append("extern GS_TLS void *gs_gl;\n");
             continue;
         }
