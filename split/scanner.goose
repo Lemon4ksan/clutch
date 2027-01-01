@@ -1119,6 +1119,10 @@ fn flush_pending_simd(
     flags = 0;
 }
 
+fn is_simd_guard_line(src: const u8[:], start: i64, end: i64) -> bool {
+    return has_ident(src, start, end, "GS_SIMD") || has_ident(src, start, end, "GS_SIMD_VERSION");
+}
+
 fn parse_code_section(src: const u8[:], start: i64, end: i64, out: ParsedC&) {
     let lim = min(end, src.len);
     var active_line = Span { .. };
@@ -1155,7 +1159,7 @@ fn parse_code_section(src: const u8[:], start: i64, end: i64, out: ParsedC&) {
                     src, next_p, end, inner_line,
                 );
 
-                if has_ident(src, kw.end, le, "GS_SIMD") {
+                if is_simd_guard_line(src, kw.end, le) {
                     let cnt, vname, vflags = inspect_fns_in_block(src, next_p, endif_start);
                     let vstem = if cnt > 0 {
                         simd_variant_stem(span_slice(src, vname))
