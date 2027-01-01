@@ -125,9 +125,9 @@ fn is_core_rt_tdecl_name(name: const u8[:]) -> bool {
 // Rewrites `static GS_TLS` and Goose v2026.8 `GS_PROGRAM_SHARED GS_TLS` runtime vars to `extern GS_TLS`.
 fn try_rewrite_rt_tls_decl(t: const u8[:], out: u8[>..]&) -> bool {
     var rest = t;
-    if starts_with(rest, "static GS_TLS ") {
+    if rest.len >= 14 && starts_with(rest, "static GS_TLS ") {
         rest = rest[14..];
-    } else if starts_with(rest, "GS_PROGRAM_SHARED GS_TLS ") {
+    } else if rest.len >= 25 && starts_with(rest, "GS_PROGRAM_SHARED GS_TLS ") {
         rest = rest[25..];
     } else {
         return false;
